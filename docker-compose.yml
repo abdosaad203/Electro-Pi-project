@@ -1,0 +1,234 @@
+name: microshop
+
+x-app: &app
+  restart: unless-stopped
+  pull_policy: build
+  init: true
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  networks:
+    - backend
+  depends_on: &data_ready
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  healthcheck:
+    test:
+      - CMD
+      - node
+      - -e
+      - "fetch('http://127.0.0.1:' + process.env.PORT + '/health', {signal: AbortSignal.timeout(3000)}).then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+    interval: 10s
+    timeout: 5s
+    retries: 5
+    start_period: 30s
+
+services:
+  postgres:
+    image: postgres:17-trixie
+    user: "999:999"
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    tmpfs:
+      - /run/postgresql:uid=999,gid=999,mode=3775
+      - /tmp:mode=1777
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "app", "-d", "postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  redis:
+    image: redis:7.4-bookworm
+    user: "999:999"
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        umask 077
+        password=$$(cat /run/secrets/redis_password)
+        test -n "$$password"
+        printf 'requirepass %s\nappendonly yes\ndir /data\n' "$$password" > /tmp/redis.conf
+        exec redis-server /tmp/redis.conf
+    secrets:
+      - redis_password
+    volumes:
+      - redis_data:/data
+    tmpfs:
+      - /tmp:mode=1777
+    networks:
+      - backend
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - 'REDISCLI_AUTH="$$(cat /run/secrets/redis_password)" redis-cli ping | grep -qx PONG'
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  user-service:
+    <<: *app
+    image: microshop/user-service:local
+    build:
+      context: .
+      dockerfile: services/user-service/Dockerfile
+    environment:
+      PORT: "3001"
+      ADMIN_EMAIL: admin@shop.local
+    secrets:
+      - postgres_password
+      - redis_password
+      - jwt_secret
+      - internal_token
+      - admin_password
+
+  product-service:
+    <<: *app
+    image: microshop/product-service:local
+    build:
+      context: .
+      dockerfile: services/product-service/Dockerfile
+    environment:
+      PORT: "3002"
+    secrets:
+      - postgres_password
+      - redis_password
+      - internal_token
+
+  order-service:
+    <<: *app
+    image: microshop/order-service:local
+    build:
+      context: .
+      dockerfile: services/order-service/Dockerfile
+    environment:
+      PORT: "3003"
+      PRODUCT_SERVICE_URL: http://product-service:3002
+    depends_on:
+      <<: *data_ready
+      product-service:
+        condition: service_healthy
+    secrets:
+      - postgres_password
+      - redis_password
+      - internal_token
+
+  notification-service:
+    <<: *app
+    image: microshop/notification-service:local
+    build:
+      context: .
+      dockerfile: services/notification-service/Dockerfile
+    environment:
+      PORT: "3004"
+    secrets:
+      - postgres_password
+      - redis_password
+      - internal_token
+
+  gateway:
+    <<: *app
+    image: microshop/gateway:local
+    build:
+      context: .
+      dockerfile: services/gateway/Dockerfile
+    environment:
+      PORT: "8080"
+      USER_SERVICE_URL: http://user-service:3001
+      PRODUCT_SERVICE_URL: http://product-service:3002
+      ORDER_SERVICE_URL: http://order-service:3003
+      NOTIFICATION_SERVICE_URL: http://notification-service:3004
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks:
+      - edge
+      - backend
+    depends_on:
+      redis:
+        condition: service_healthy
+      user-service:
+        condition: service_healthy
+      product-service:
+        condition: service_healthy
+      order-service:
+        condition: service_healthy
+      notification-service:
+        condition: service_healthy
+    secrets:
+      - redis_password
+      - jwt_secret
+      - internal_token
+
+  tests:
+    profiles:
+      - test
+    image: microshop/test-runner:local
+    pull_policy: build
+    build:
+      context: .
+      dockerfile: tests/Dockerfile
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      GATEWAY_URL: http://gateway:8080
+      PRODUCT_DIRECT_URL: http://product-service:3002
+      ADMIN_EMAIL: admin@shop.local
+    networks:
+      - backend
+    secrets:
+      - postgres_password
+      - redis_password
+      - admin_password
+
+networks:
+  edge:
+    driver: bridge
+  backend:
+    driver: bridge
+    internal: true
+
+volumes:
+  postgres_data:
+  redis_data:
+
+secrets:
+  postgres_password:
+    file: ./.secrets/postgres_password
+  redis_password:
+    file: ./.secrets/redis_password
+  jwt_secret:
+    file: ./.secrets/jwt_secret
+  internal_token:
+    file: ./.secrets/internal_token
+  admin_password:
+    file: ./.secrets/admin_password

@@ -31,21 +31,52 @@ Events on the `events` stream: `user.registered`, `order.created`, `order.cancel
 
 ## Run with Docker (recommended)
 
-```bash
-cp .env.example .env        # change secrets for anything non-local
-docker compose up --build
-```
-Open **http://localhost:8080**. Admin demo account: `admin@shop.local` / `admin123`.
-
-Only the gateway is exposed. To run the tests against the compose stack, also expose Postgres/Redis
-(e.g. a `docker-compose.override.yml` mapping `5432:5432` and `6379:6379`) then:
+Generate the local secrets:
 
 ```bash
-./scripts/test.sh
+bash scripts/generate-secrets.sh
 ```
+
+Build and start the stack:
+
+```bash
+docker compose up -d --wait
+```
+
+Open http://localhost:8080.
+
+Admin email: `admin@shop.local`.
+
+The generated admin password is stored in `.secrets/admin_password`.
+
+Check the stack:
+
+```bash
+docker compose ps
+curl http://localhost:8080/api/health
+```
+
+Run the integration tests:
+
+```bash
+docker compose --profile test run --rm --no-deps --build -T tests
+```
+
+Only the gateway is published. Integration tests run inside the backend network without publishing PostgreSQL, Redis or internal services.
+
+Run the tests against development data only.
+
+Stop the stack:
+
+```bash
+docker compose down
+```
+
+Secrets are generated locally and excluded from Git and the Docker build context.
 
 ## Run without Docker
 
+This legacy development mode is not intended for secure deployment. It requires JWT_SECRET, INTERNAL_TOKEN and ADMIN_PASSWORD to be provided privately before startup.
 Needs Node 20+, PostgreSQL 14+ binaries and `redis-server` on the PATH (run as a non-root user):
 
 ```bash

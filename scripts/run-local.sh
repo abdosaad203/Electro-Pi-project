@@ -10,6 +10,10 @@ RUN=${RUN_DIR:-$ROOT/.local-run}
 PG_PORT=${PG_PORT:-5433}
 REDIS_PORT=${REDIS_PORT:-6380}
 GATEWAY_PORT=${GATEWAY_PORT:-8080}
+export JWT_SECRET="${JWT_SECRET:?JWT_SECRET is required}"
+export INTERNAL_TOKEN="${INTERNAL_TOKEN:?INTERNAL_TOKEN is required}"
+export ADMIN_EMAIL="${ADMIN_EMAIL:-admin@shop.local}"
+export ADMIN_PASSWORD="${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}"
 mkdir -p "$RUN/logs"
 
 PG_BIN=$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -1 || true)
@@ -39,9 +43,6 @@ redis-server --port "$REDIS_PORT" --save "" --appendonly no --daemonize yes --lo
 
 # --- Services ---
 export REDIS_URL="redis://127.0.0.1:$REDIS_PORT"
-export JWT_SECRET=${JWT_SECRET:-local-dev-jwt-secret}
-export INTERNAL_TOKEN=${INTERNAL_TOKEN:-local-dev-internal-token}
-export ADMIN_EMAIL=${ADMIN_EMAIL:-admin@shop.local} ADMIN_PASSWORD=${ADMIN_PASSWORD:-admin123}
 PG="postgres://app@127.0.0.1:$PG_PORT"
 
 for d in services/*/ tests/; do [ -d "$d/node_modules" ] || (cd "$d" && npm install --silent --no-audit --no-fund); done

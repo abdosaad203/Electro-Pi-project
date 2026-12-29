@@ -1,9 +1,3 @@
-// End-to-end tests: frontend <-> gateway <-> 5 services <-> Postgres <-> Redis.
-// Talks to the system ONLY through the public gateway, then double-checks the
-// database and the cache directly to prove the data really landed where expected.
-//
-//   GATEWAY_URL=http://localhost:8080 REDIS_URL=redis://localhost:6379 \
-//   DATABASE_BASE_URL=postgres://app:app_password@localhost:5432 node --test e2e.test.js
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -11,7 +5,13 @@ const Redis = require('ioredis');
 const { Client } = require('pg');
 
 const GW = process.env.GATEWAY_URL || 'http://localhost:8080';
-const ADMIN = { email: process.env.ADMIN_EMAIL || 'admin@shop.local', password: process.env.ADMIN_PASSWORD || 'admin123' };
+const ADMIN = {
+  email: process.env.ADMIN_EMAIL || 'admin@shop.local',
+  password: process.env.ADMIN_PASSWORD
+};
+
+assert.ok(ADMIN.password, 'ADMIN_PASSWORD is required');
+assert.ok(process.env.DATABASE_BASE_URL, 'DATABASE_BASE_URL is required');
 const DIRECT = { product: process.env.PRODUCT_DIRECT_URL || 'http://localhost:3002' };
 
 let redis;
@@ -58,7 +58,7 @@ const productStock = async (id) => (await api(`/products/${id}`)).data.stock;
 
 before(async () => {
   redis = new Redis(process.env.REDIS_URL || 'redis://localhost:6379');
-  const base = process.env.DATABASE_BASE_URL || 'postgres://app:app_password@localhost:5432';
+  const base = process.env.DATABASE_BASE_URL;
   for (const name of ['users', 'products', 'orders', 'notifications']) {
     dbs[name] = new Client({ connectionString: `${base}/${name}_db` });
     await dbs[name].connect();
