@@ -1,0 +1,34 @@
+version: 2
+
+updates:
+  - package-ecosystem: npm
+    directories:
+      - /services/gateway
+      - /services/user-service
+      - /services/product-service
+      - /services/order-service
+      - /services/notification-service
+      - /tests
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: docker
+    directories:
+      - /services/gateway
+      - /services/user-service
+      - /services/product-service
+      - /services/order-service
+      - /services/notification-service
+      - /tests
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
