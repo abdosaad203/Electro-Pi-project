@@ -8,9 +8,7 @@ on:
       mode:
         description: Select workflow mode
         type: choice
-        options:
-          - deploy
-          - test-security-gate
+        options: [deploy, test-security-gate]
         default: deploy
 
 permissions:
@@ -20,98 +18,106 @@ defaults:
   run:
     shell: bash
 
+env:
+  HEALTH_CHECK: >-
+    .status == "ok" and
+    .services.gateway.status == "up" and .services.gateway.redis == "up" and
+    .services.notifications.consumer == "up" and
+    ([.services.users, .services.products, .services.orders, .services.notifications] |
+    all(.status == "up" and .db == "up" and .redis == "up"))
+
 jobs:
-  ci:
-    name: Build, Test, Scan and Push
+  security:
+    name: 01 - Security and Configuration Checks
     if: github.event_name != 'workflow_dispatch' || inputs.mode == 'deploy'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-
+    timeout-minutes: 25
     permissions:
       contents: read
-      packages: write
-      security-events: write
       actions: read
-
+      security-events: write
     steps:
-      - name: Checkout code
+      - name: Checkout source code
         uses: actions/checkout@v6
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Gitleaks secret scanning
+      - name: Gitleaks - Scan Git history
         run: |
           docker run --rm --network none \
             -e GIT_CONFIG_COUNT=1 \
             -e GIT_CONFIG_KEY_0=safe.directory \
             -e GIT_CONFIG_VALUE_0=/repo \
-            -v "$PWD:/repo:ro" \
-            ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 \
             git --redact=100 --log-opts="--all" /repo
 
-      - name: Hadolint Dockerfile scanning
+      - name: Hadolint - Lint Dockerfiles
         run: |
           for file in services/*/Dockerfile tests/Dockerfile; do
             echo "Checking $file"
-
-            docker run --rm -i \
-              hadolint/hadolint:v2.14.0 \
+            docker run --rm -i hadolint/hadolint:v2.14.0 \
               hadolint --failure-threshold error - < "$file"
           done
 
-      - name: Initialize CodeQL
+      - name: CodeQL - Initialize
         uses: github/codeql-action/init@v4
         with:
           languages: javascript-typescript
           build-mode: none
 
-      - name: CodeQL analysis
+      - name: CodeQL - Analyze source code
         uses: github/codeql-action/analyze@v4
 
-      - name: Trivy dependency scanning
-        run: |
-          docker run --rm \
-            -v "$PWD:/project:ro" \
-            aquasec/trivy:0.77.0 fs \
-            --scanners vuln \
-            --skip-dirs .git \
-            --severity HIGH,CRITICAL \
-            --exit-code 0 \
-            /project
-
-      - name: Helm and Kubeconform validation
+      - name: Helm and Kubeconform - Validate manifests
         run: |
           helm lint helm/microshop
-
-          helm template microshop helm/microshop \
-            --namespace microshop \
+          helm template microshop helm/microshop --namespace microshop \
             -f helm/microshop/values-scaled.yaml |
-            docker run --rm -i \
-              --entrypoint /kubeconform \
+            docker run --rm -i --entrypoint /kubeconform \
               ghcr.io/yannh/kubeconform:v0.8.0 \
               -strict -summary -kubernetes-version 1.35.0
 
-      - name: Generate test secrets
-        run: ./scripts/generate-secrets.sh
+  build_test_publish:
+    name: 02 - Build, Test, Scan and Publish
+    needs: security
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
-      - name: Validate Docker Compose
-        run: docker compose config --quiet
+      - name: Trivy - Scan dependencies
+        run: |
+          docker run --rm -v "$PWD:/project:ro" \
+            -v microshop_trivy_cache:/root/.cache/trivy \
+            aquasec/trivy:0.77.0 fs --scanners vuln --skip-dirs .git \
+            --severity HIGH,CRITICAL --exit-code 0 --no-progress \
+            --timeout 10m /project
 
-      - name: Build and start containers
+      - name: Generate test secrets and validate Compose
+        run: |
+          ./scripts/generate-secrets.sh
+          docker compose config --quiet
+
+      - name: Build images and start stack
         run: docker compose up -d --build --wait --wait-timeout 300
 
       - name: Check application health
         run: |
           docker compose ps
+          curl -fsS --max-time 10 http://127.0.0.1:8080/api/health |
+            jq -e "select($HEALTH_CHECK)"
 
-          curl -fsS http://localhost:8080/api/health |
-            jq -e 'select(.status == "ok")'
-
-      - name: Run integration tests
+      - name: Run API integration tests
         run: docker compose --profile test run --rm --no-deps --build -T tests
 
-      - name: Trivy image vulnerability scanning
+      - name: Trivy - Enforce image vulnerability gate
         run: |
           ./scripts/scan-images.sh \
             microshop/gateway:local \
@@ -120,283 +126,175 @@ jobs:
             microshop/order-service:local \
             microshop/notification-service:local
 
-      - name: Trivy image secret scanning
+      - name: Trivy - Scan image secrets
         run: |
           umask 077
-
           scan_dir=$(mktemp -d)
-
-          trap 'rm -f "$scan_dir/image.tar" "$scan_dir/report.json"; rmdir "$scan_dir"' EXIT
-
+          trap 'rm -f "$scan_dir/image.tar"; rmdir "$scan_dir"' EXIT
           for service in gateway user-service product-service order-service notification-service; do
-            echo "Scanning $service"
-
-            docker image save \
-              -o "$scan_dir/image.tar" \
-              "microshop/$service:local"
-
-            docker run --rm \
-              -v "$scan_dir:/scan:ro" \
-              aquasec/trivy:0.77.0 image \
-              --input /scan/image.tar \
-              --scanners secret \
-              --exit-code 1 \
-              --format json > "$scan_dir/report.json"
-
+            echo "Scanning $service for secrets"
+            docker image save -o "$scan_dir/image.tar" "microshop/$service:local"
+            docker run --rm -v "$scan_dir:/scan:ro" aquasec/trivy:0.77.0 image \
+              --input /scan/image.tar --scanners secret --exit-code 1 \
+              --format json --no-progress --timeout 10m > /dev/null
             echo "$service: PASS"
           done
 
-      - name: Login to GHCR
+      - name: Publish verified images to GHCR
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          printf '%s' "$GHCR_TOKEN" |
-            docker login ghcr.io \
-              -u "$GITHUB_ACTOR" \
-              --password-stdin
-
-      - name: Push application images
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        run: |
-          owner="${GITHUB_REPOSITORY_OWNER,,}"
-
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
           for service in gateway user-service product-service order-service notification-service; do
-            image="ghcr.io/$owner/microshop-$service:$GITHUB_SHA"
-
+            image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/microshop-$service:$GITHUB_SHA"
             docker tag "microshop/$service:local" "$image"
             docker push "$image"
           done
 
-      - name: Show container status
+      - name: Show stack status and stop containers
         if: always()
-        run: docker compose ps -a
-
-      - name: Stop test stack
-        if: always()
-        run: docker compose down
-
-      - name: Logout from GHCR
-        if: always()
-        run: docker logout ghcr.io
-
-  security-gate-test:
-    name: Test Vulnerability Security Gate
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'test-security-gate'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-
-    permissions:
-      contents: read
-      packages: read
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-
-      - name: Login to GHCR
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          printf '%s' "$GHCR_TOKEN" |
-            docker login ghcr.io \
-              -u "$GITHUB_ACTOR" \
-              --password-stdin
-
-      - name: Scan known vulnerable image
-        run: |
-          owner="${GITHUB_REPOSITORY_OWNER,,}"
-
-          image="ghcr.io/$owner/microshop-postgres@sha256:bab97048e72a0b16e17189a01ea8a9f1b46b8299a42babc0fba699ddd2cf726a"
-
-          docker pull "$image"
-
-          ./scripts/scan-images.sh "$image"
-
-      - name: Logout from GHCR
-        if: always()
-        run: docker logout ghcr.io
+          if [ -d .secrets ]; then
+            docker compose ps -a || true
+            docker compose down
+          fi
 
   deploy:
-    name: Deploy to Kubernetes
-    needs: ci
+    name: 03 - Kubernetes Deployment
+    needs: build_test_publish
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'deploy'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-
     permissions:
       contents: read
       packages: read
-
     steps:
-      - name: Checkout code
+      - name: Checkout Helm chart
         uses: actions/checkout@v6
         with:
           persist-credentials: false
 
-      - name: Install Kubernetes tools
+      - name: Install k3d and kubectl
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
           cd "$RUNNER_TEMP"
-
-          curl -fsSLo k3d-linux-amd64 \
-            https://github.com/k3d-io/k3d/releases/download/v5.8.3/k3d-linux-amd64
-
-          curl -fsSLo k3d-checksums.txt \
-            https://github.com/k3d-io/k3d/releases/download/v5.8.3/checksums.txt
-
-          grep 'k3d-linux-amd64$' k3d-checksums.txt |
-            sha256sum -c -
-
-          install -m 755 k3d-linux-amd64 \
-            "$RUNNER_TEMP/bin/k3d"
-
-          curl -fsSLo kubectl \
-            https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
-
-          curl -fsSLo kubectl.sha256 \
-            https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl.sha256
-
-          printf '%s  kubectl\n' "$(cat kubectl.sha256)" |
-            sha256sum -c -
-
-          install -m 755 kubectl \
-            "$RUNNER_TEMP/bin/kubectl"
-
+          base=https://github.com/k3d-io/k3d/releases/download/v5.8.3
+          curl -fsSLO "$base/k3d-linux-amd64"
+          curl -fsSLO "$base/checksums.txt"
+          grep 'k3d-linux-amd64$' checksums.txt | sha256sum -c -
+          install -m 755 k3d-linux-amd64 "$RUNNER_TEMP/bin/k3d"
+          base=https://dl.k8s.io/release/v1.35.0/bin/linux/amd64
+          curl -fsSLO "$base/kubectl"
+          curl -fsSLO "$base/kubectl.sha256"
+          printf '%s  kubectl\n' "$(cat kubectl.sha256)" | sha256sum -c -
+          install -m 755 kubectl "$RUNNER_TEMP/bin/kubectl"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
-      - name: Create Kubernetes cluster
+      - name: Create temporary Kubernetes cluster
         run: |
-          k3d cluster create microshop-ci \
-            --image rancher/k3s:v1.35.12-k3s1 \
-            --servers 1 \
-            --agents 0 \
-            --api-port 127.0.0.1:6550 \
+          k3d cluster create microshop-ci --image rancher/k3s:v1.35.12-k3s1 \
+            --servers 1 --agents 0 --api-port 127.0.0.1:6550 \
             --k3s-arg "--disable=traefik@server:0" \
             --k3s-arg "--disable=servicelb@server:0" \
             --k3s-arg "--disable=metrics-server@server:0" \
-            --kubeconfig-update-default=false \
-            --kubeconfig-switch-context=false \
-            --wait \
-            --timeout 5m
-
+            --kubeconfig-update-default=false --kubeconfig-switch-context=false \
+            --wait --timeout 5m
           umask 077
+          k3d kubeconfig get microshop-ci > "$RUNNER_TEMP/microshop-kubeconfig"
+          echo "KUBECONFIG=$RUNNER_TEMP/microshop-kubeconfig" >> "$GITHUB_ENV"
 
-          export KUBECONFIG="$RUNNER_TEMP/microshop-kubeconfig"
-
-          k3d kubeconfig get microshop-ci > "$KUBECONFIG"
-
-          echo "KUBECONFIG=$KUBECONFIG" >> "$GITHUB_ENV"
-
-          kubectl get nodes
-
-      - name: Create Kubernetes secrets
+      - name: Create application and registry secrets
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set +x
           umask 077
-
           ./scripts/generate-secrets.sh
-
           kubectl create namespace microshop
-
           kubectl -n microshop create secret generic microshop-secrets \
             --from-file=postgres_password=.secrets/postgres_password \
             --from-file=redis_password=.secrets/redis_password \
             --from-file=jwt_secret=.secrets/jwt_secret \
             --from-file=internal_token=.secrets/internal_token \
             --from-file=admin_password=.secrets/admin_password
-
           config=$(mktemp)
-
           trap 'rm -f "$config"' EXIT
-
           auth=$(printf '%s:%s' "$GITHUB_ACTOR" "$GHCR_TOKEN" | base64 -w0)
-
           printf '{"auths":{"ghcr.io":{"auth":"%s"}}}\n' "$auth" > "$config"
-
-          unset auth
-
           kubectl -n microshop create secret generic microshop-ghcr \
-            --type=kubernetes.io/dockerconfigjson \
-            --from-file=.dockerconfigjson="$config"
+            --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson="$config"
 
-      - name: Deploy databases
+      - name: Deploy PostgreSQL and Redis
         run: |
-          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          helm upgrade --install microshop helm/microshop -n microshop \
+            --set-string registry="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" \
+            --set-string imageTag="$GITHUB_SHA" --set appReplicas=0 \
+            --wait --timeout 10m
 
-          helm upgrade --install microshop helm/microshop \
-            --namespace microshop \
-            --set-string registry="ghcr.io/$owner" \
-            --set-string imageTag="$GITHUB_SHA" \
-            --set appReplicas=0 \
-            --wait \
-            --timeout 10m
-
-      - name: Deploy application
+      - name: Deploy and initialize application services
         run: |
-          helm upgrade microshop helm/microshop \
-            --namespace microshop \
-            --reuse-values \
-            --set appReplicas=1 \
-            --wait \
-            --timeout 10m
+          helm upgrade microshop helm/microshop -n microshop --reuse-values \
+            --set appReplicas=1 --wait --timeout 10m
 
-      - name: Scale application
+      - name: Scale stateless services to two replicas
         run: |
-          helm upgrade microshop helm/microshop \
-            --namespace microshop \
-            --reuse-values \
-            -f helm/microshop/values-scaled.yaml \
-            --wait \
-            --timeout 10m
+          helm upgrade microshop helm/microshop -n microshop --reuse-values \
+            -f helm/microshop/values-scaled.yaml --wait --timeout 10m
 
-      - name: Verify Kubernetes deployment
+      - name: Verify Kubernetes resources and gateway health
         run: |
-          kubectl -n microshop get deployments
-          kubectl -n microshop get pods
-          kubectl -n microshop get services
-          kubectl -n microshop get pvc
-          kubectl -n microshop get networkpolicies
-
-          kubectl -n microshop port-forward \
-            --address 127.0.0.1 \
-            service/gateway 8080:8080 \
-            > "$RUNNER_TEMP/port-forward.log" 2>&1 &
-
+          kubectl -n microshop get deployments,pods,services,pvc,networkpolicies
+          kubectl -n microshop port-forward --address 127.0.0.1 \
+            service/gateway 8080:8080 > "$RUNNER_TEMP/port-forward.log" 2>&1 &
           pid=$!
-
           trap 'kill "$pid" 2>/dev/null || true' EXIT
-
-          for attempt in $(seq 1 30); do
+          for attempt in {1..30}; do
             echo "Health check attempt $attempt/30"
-            if curl -fsS --max-time 10 \
-              http://127.0.0.1:8080/api/health |
-              jq -e 'select(.status == "ok")'; then
-
-              echo "Kubernetes health check: PASS"
+            if curl -fsS --max-time 10 http://127.0.0.1:8080/api/health |
+              jq -e "select($HEALTH_CHECK)"; then
               exit 0
             fi
-
             sleep 2
           done
-
           exit 1
 
-      - name: Show deployment status
+      - name: Show final cluster status
         if: always()
         run: |
           if [ -n "${KUBECONFIG:-}" ] && [ -f "$KUBECONFIG" ]; then
-            kubectl -n microshop get pods -o wide
-            kubectl -n microshop get pvc
+            kubectl -n microshop get pods,pvc -o wide
           fi
 
-      - name: Cleanup Kubernetes cluster
+      - name: Delete temporary cluster
         if: always()
         run: |
           if command -v k3d >/dev/null 2>&1; then
             k3d cluster delete microshop-ci
           fi
+
+  security_gate_test:
+    name: 04 - Vulnerability Gate Test
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'test-security-gate'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout scanner script
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Scan previously vulnerable PostgreSQL image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/microshop-postgres@sha256:bab97048e72a0b16e17189a01ea8a9f1b46b8299a42babc0fba699ddd2cf726a"
+          docker pull "$image"
+          docker tag "$image" microshop/postgres-gate-test:local
+          ./scripts/scan-images.sh microshop/postgres-gate-test:local
