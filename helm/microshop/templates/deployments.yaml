@@ -1,0 +1,98 @@
+{{- range $name, $app := .Values.apps }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    app: {{ $name }}
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+spec:
+  replicas: {{ $.Values.appReplicas }}
+  selector:
+    matchLabels:
+      app: {{ $name }}
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+  template:
+    metadata:
+      labels:
+        app: {{ $name }}
+        app.kubernetes.io/instance: {{ $.Release.Name }}
+    spec:
+      automountServiceAccountToken: false
+
+      imagePullSecrets:
+        - name: {{ $.Values.imagePullSecret }}
+
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+
+      containers:
+        - name: {{ $name }}
+          image: {{ printf "%s/microshop-%s:%s" $.Values.registry $name $.Values.imageTag | quote }}
+          imagePullPolicy: {{ $.Values.imagePullPolicy }}
+
+          ports:
+            - name: http
+              containerPort: {{ $app.port }}
+
+          env:
+            - name: PORT
+              value: {{ $app.port | quote }}
+            {{- range $key, $value := $app.env }}
+            - name: {{ $key }}
+              value: {{ $value | quote }}
+            {{- end }}
+
+          resources:
+            {{- toYaml $.Values.appResources | nindent 12 }}
+
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+
+          startupProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
+
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+
+          volumeMounts:
+            - name: app-secrets
+              mountPath: /run/secrets
+              readOnly: true
+
+      volumes:
+        - name: app-secrets
+          secret:
+            secretName: {{ $.Values.existingSecret }}
+            defaultMode: 0440
+            items:
+              {{- range $secret := $app.secrets }}
+              - key: {{ $secret }}
+                path: {{ $secret }}
+              {{- end }}
+{{- end }}

@@ -1,0 +1,6 @@
+apiVersion: v2
+name: microshop
+description: Microshop Kubernetes deployment
+type: application
+version: 0.1.0
+appVersion: "f70d601a98d4d147ddb67ad37e0f0911d502998a"

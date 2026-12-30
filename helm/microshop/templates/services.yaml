@@ -1,0 +1,20 @@
+{{- $components := merge (dict "postgres" .Values.postgres "redis" .Values.redis) .Values.apps }}
+{{- range $name, $component := $components }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    app: {{ $name }}
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+spec:
+  type: ClusterIP
+  selector:
+    app: {{ $name }}
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+  ports:
+    - protocol: TCP
+      port: {{ $component.port }}
+      targetPort: {{ $component.port }}
+{{- end }}

@@ -1,0 +1,89 @@
+registry: ghcr.io/abdosaad203
+imageTag: "f70d601a98d4d147ddb67ad37e0f0911d502998a"
+imagePullPolicy: Always
+
+imagePullSecret: microshop-ghcr
+existingSecret: microshop-secrets
+
+appReplicas: 1
+
+appResources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 300m
+    memory: 192Mi
+
+apps:
+  gateway:
+    port: 8080
+    secrets:
+      - redis_password
+      - jwt_secret
+      - internal_token
+    env:
+      USER_SERVICE_URL: http://user-service:3001
+      PRODUCT_SERVICE_URL: http://product-service:3002
+      ORDER_SERVICE_URL: http://order-service:3003
+      NOTIFICATION_SERVICE_URL: http://notification-service:3004
+
+  user-service:
+    port: 3001
+    secrets:
+      - postgres_password
+      - redis_password
+      - jwt_secret
+      - internal_token
+      - admin_password
+    env:
+      ADMIN_EMAIL: admin@shop.local
+
+  product-service:
+    port: 3002
+    secrets:
+      - postgres_password
+      - redis_password
+      - internal_token
+
+  order-service:
+    port: 3003
+    secrets:
+      - postgres_password
+      - redis_password
+      - internal_token
+    env:
+      PRODUCT_SERVICE_URL: http://product-service:3002
+
+  notification-service:
+    port: 3004
+    secrets:
+      - postgres_password
+      - redis_password
+      - internal_token
+
+storageClassName: local-path
+
+postgres:
+  imageTag: "f70d601a98d4d147ddb67ad37e0f0911d502998a"
+  port: 5432
+  storage: 1Gi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 384Mi
+
+redis:
+  imageTag: "f70d601a98d4d147ddb67ad37e0f0911d502998a"
+  port: 6379
+  storage: 512Mi
+  resources:
+    requests:
+      cpu: 25m
+      memory: 32Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi

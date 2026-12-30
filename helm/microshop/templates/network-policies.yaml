@@ -1,0 +1,156 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+    matchExpressions:
+      - key: app
+        operator: In
+        values:
+          - gateway
+          - user-service
+          - product-service
+          - order-service
+          - notification-service
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+
+{{- range $name, $app := .Values.apps }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-network
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ $name }}
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+  policyTypes:
+    - Ingress
+    - Egress
+
+  {{- if ne $name "gateway" }}
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: gateway
+              app.kubernetes.io/instance: {{ $.Release.Name }}
+        {{- if eq $name "product-service" }}
+        - podSelector:
+            matchLabels:
+              app: order-service
+              app.kubernetes.io/instance: {{ $.Release.Name }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ $app.port }}
+  {{- end }}
+
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: redis
+              app.kubernetes.io/instance: {{ $.Release.Name }}
+      ports:
+        - protocol: TCP
+          port: {{ $.Values.redis.port }}
+
+    {{- if ne $name "gateway" }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres
+              app.kubernetes.io/instance: {{ $.Release.Name }}
+      ports:
+        - protocol: TCP
+          port: {{ $.Values.postgres.port }}
+    {{- end }}
+
+    {{- if eq $name "gateway" }}
+    {{- range $target, $component := $.Values.apps }}
+    {{- if ne $target "gateway" }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: {{ $target }}
+              app.kubernetes.io/instance: {{ $.Release.Name }}
+      ports:
+        - protocol: TCP
+          port: {{ $component.port }}
+    {{- end }}
+    {{- end }}
+    {{- else if eq $name "order-service" }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: product-service
+              app.kubernetes.io/instance: {{ $.Release.Name }}
+      ports:
+        - protocol: TCP
+          port: {{ (index $.Values.apps "product-service").port }}
+    {{- end }}
+{{- end }}
+
+{{- range $name, $component := dict "postgres" .Values.postgres "redis" .Values.redis }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-network
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ $name }}
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ $.Release.Name }}
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - user-service
+                  - product-service
+                  - order-service
+                  - notification-service
+                  {{- if eq $name "redis" }}
+                  - gateway
+                  {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ $component.port }}
+{{- end }}
