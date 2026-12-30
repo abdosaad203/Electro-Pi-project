@@ -59,7 +59,7 @@ services:
       start_period: 30s
 
   redis:
-    image: redis:7.4-bookworm
+    image: redis:8.4-bookworm
     user: "999:999"
     restart: unless-stopped
     read_only: true
