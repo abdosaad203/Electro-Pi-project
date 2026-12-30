@@ -57,7 +57,7 @@ jobs:
 
             docker run --rm -i \
               hadolint/hadolint:v2.14.0 \
-              --failure-threshold error - < "$file"
+              hadolint --failure-threshold error - < "$file"
           done
 
       - name: Initialize CodeQL
@@ -88,6 +88,7 @@ jobs:
             --namespace microshop \
             -f helm/microshop/values-scaled.yaml |
             docker run --rm -i \
+              --entrypoint /kubeconform \
               ghcr.io/yannh/kubeconform:v0.8.0 \
               -strict -summary -kubernetes-version 1.35.0
 
@@ -371,6 +372,7 @@ jobs:
           trap 'kill "$pid" 2>/dev/null || true' EXIT
 
           for attempt in $(seq 1 30); do
+            echo "Health check attempt $attempt/30"
             if curl -fsS --max-time 10 \
               http://127.0.0.1:8080/api/health |
               jq -e 'select(.status == "ok")'; then
