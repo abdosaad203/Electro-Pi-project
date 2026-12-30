@@ -29,7 +29,7 @@ x-app: &app
 
 services:
   postgres:
-    image: postgres:17-trixie
+    image: postgres:19-trixie
     user: "999:999"
     restart: unless-stopped
     read_only: true
