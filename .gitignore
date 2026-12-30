@@ -1,4 +1,5 @@
 /.secrets/
+/.local-run/
 .env
 .env.*
 node_modules/
