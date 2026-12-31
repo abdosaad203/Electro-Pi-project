@@ -2,35 +2,26 @@
 
 ## 1. Project Overview
 
-Microshop is a microservices-based e-commerce application that provides user authentication, product management, order processing, and notifications through an API gateway.
+Microshop is a microservices-based e-commerce application with five Node.js services, a browser frontend, PostgreSQL and Redis. The project provides two deployment methods: Docker Compose for local development and integration testing, and Kubernetes with Helm for workload orchestration and scaling.
 
-This project focuses on containerization, infrastructure configuration, secrets management, private image distribution, and CI/CD automation.
+The public repository is a fork of `mennakamel25/Micro-service-project-route`. Application and database deployment images are stored in private GitHub Container Registry (GHCR) packages.
 
-Two deployment configurations are provided:
-
-- Docker Compose for local development and integration testing.
-- Kubernetes with Helm for container orchestration, scaling, and network isolation.
-
-The implementation also integrates security scanning, automated dependency updates, and image publication to GitHub Container Registry (GHCR).
+GitHub Actions automates configuration checks, building, integration tests, security scanning and publication. Kubernetes deployment and negative vulnerability-gate testing are available through separate manual workflow modes.
 
 ## 2. Architecture
 
 ```mermaid
 flowchart TD
-    Client[Browser] --> Gateway[API Gateway]
-
+    Browser[Browser] --> Gateway[API Gateway and frontend]
     Gateway --> User[User Service]
     Gateway --> Product[Product Service]
     Gateway --> Order[Order Service]
     Gateway --> Notification[Notification Service]
-
     Order --> Product
-
     User --> PostgreSQL
     Product --> PostgreSQL
     Order --> PostgreSQL
     Notification --> PostgreSQL
-
     Gateway --> Redis
     User --> Redis
     Product --> Redis
@@ -38,86 +29,57 @@ flowchart TD
     Notification --> Redis
 ```
 
-### 2.1 Components
+| Component | Port | Responsibility | Database |
+|---|---:|---|---|
+| Gateway | 8080 | Frontend, API routing, authentication checks and aggregate health | — |
+| User Service | 3001 | Authentication and user management | `users_db` |
+| Product Service | 3002 | Product catalog and stock management | `products_db` |
+| Order Service | 3003 | Order processing | `orders_db` |
+| Notification Service | 3004 | Event consumption and notifications | `notifications_db` |
+| PostgreSQL | 5432 | Relational data for the four backend services | Four databases in one instance |
+| Redis | 6379 | Cache, rate limiting and event streams | — |
 
-| Component | Port | Responsibility |
-|---|---:|---|
-| Gateway | 8080 | Serves the frontend and routes API requests |
-| User Service | 3001 | Authentication and user management |
-| Product Service | 3002 | Product catalog management |
-| Order Service | 3003 | Order creation and processing |
-| Notification Service | 3004 | Event consumption and notification processing |
-| PostgreSQL | 5432 | Persistent application data |
-| Redis | 6379 | Caching and event streams |
+The gateway is the designated external entry point. The Order Service also communicates directly with the Product Service. Redis Streams carries events consumed by the Notification Service.
 
-The gateway is the designated external entry point. Backend services and data stores communicate through internal networks.
-
-PostgreSQL hosts four application databases within a single database instance:
-
-| Database | Service |
-|---|---|
-| `users_db` | User Service |
-| `products_db` | Product Service |
-| `orders_db` | Order Service |
-| `notifications_db` | Notification Service |
-
-Redis provides caching and event-stream functionality.
-
-The Order Service also communicates directly with the Product Service.
-
-### 2.2 Network Exposure
-
-In Docker Compose, the gateway is published on `127.0.0.1:8080`. Backend services, PostgreSQL, and Redis have no published host ports.
-
-In Kubernetes, all seven services use the `ClusterIP` service type. Local access to the gateway is provided through port-forwarding. No public Ingress, NodePort, or LoadBalancer is configured.
-
-Kubernetes NetworkPolicies define the permitted traffic between application components.
+Docker Compose publishes only the gateway on `127.0.0.1:8080`. Kubernetes uses seven `ClusterIP` services and local gateway port-forwarding. No public Ingress, NodePort or LoadBalancer is configured.
 
 ## 3. Design Decisions
 
 | Decision | Rationale |
 |---|---|
 | Multi-stage Docker builds | Separate build dependencies from application runtime files |
-| Minimal application runtime images | Reduce image size and exclude unnecessary tools, including npm |
-| Non-root container execution | Reduce privileges available to application processes |
-| Read-only root filesystems | Restrict writes to explicitly configured locations |
-| Dropped Linux capabilities | Remove capabilities unnecessary for application execution |
-| Health checks and probes | Detect startup and runtime failures and determine service readiness |
-| Persistent storage | Preserve PostgreSQL and Redis data across container recreation |
-| File-mounted secrets | Keep credentials outside source files and image build contexts |
-| Private container registry | Restrict access to deployment images |
-| Git commit SHA tags | Associate published application images with source revisions |
-| Helm | Manage Kubernetes resources through reusable templates and values |
-| Staged Kubernetes startup | Initialize databases and application data before increasing application replicas |
+| Minimal runtime images | Use Debian slim and the Node runtime without npm in the five application images |
+| Non-root execution | Restrict process privileges; application containers use UID/GID 1000 and the data stores use UID/GID 999 |
+| Read-only root filesystems, dropped capabilities and no privilege escalation | Restrict writable paths and unnecessary privileges |
+| Health checks and Kubernetes probes | Determine readiness and detect startup or runtime failures |
+| Persistent storage | Retain database data across normal container recreation |
+| File-mounted secrets | Keep credential values outside source files, build contexts and literal deployment configuration |
+| Private GHCR packages and Git SHA tags | Control registry access and identify source revisions |
+| Helm and staged initialization | Manage deployment configuration and initialize data before scaling application replicas |
 
-The application uses its existing business logic and health endpoints. Infrastructure changes are implemented through Dockerfiles, configuration files, Helm templates, and supporting scripts.
+The deployment uses the existing application business logic and 21-test integration suite. The DevOps implementation is maintained through infrastructure configuration, scripts, repository ignore rules, the workflow and documentation.
 
 ## 4. Project Structure
 
 ```text
 .
 ├── .github/
-│   ├── workflows/
-│   │   └── ci-cd.yml
+│   ├── workflows/ci-cd.yml
 │   └── dependabot.yml
-├── docs/
-│   └── DOCUMENTATION.md
+├── docs/DOCUMENTATION.md
 ├── frontend/
-├── helm/
-│   └── microshop/
-│       ├── Chart.yaml
-│       ├── values.yaml
-│       ├── values-scaled.yaml
-│       └── templates/
-│           ├── configmap.yaml
-│           ├── deployments.yaml
-│           ├── network-policies.yaml
-│           ├── postgres.yaml
-│           ├── redis.yaml
-│           └── services.yaml
-├── infra/
-│   └── postgres/
-│       └── init.sql
+├── helm/microshop/
+│   ├── Chart.yaml
+│   ├── values.yaml
+│   ├── values-scaled.yaml
+│   └── templates/
+│       ├── configmap.yaml
+│       ├── deployments.yaml
+│       ├── network-policies.yaml
+│       ├── postgres.yaml
+│       ├── redis.yaml
+│       └── services.yaml
+├── infra/postgres/init.sql
 ├── scripts/
 │   ├── entrypoint.sh
 │   ├── generate-secrets.sh
@@ -131,68 +93,47 @@ The application uses its existing business logic and health endpoints. Infrastru
 │   ├── product-service/
 │   ├── order-service/
 │   └── notification-service/
-├── shared/
+├── shared/lib/
 ├── tests/
+│   ├── Dockerfile
+│   ├── e2e.test.js
+│   ├── ui.test.js
+│   ├── package.json
+│   └── package-lock.json
 ├── .dockerignore
 ├── .gitignore
 ├── docker-compose.yml
 └── README.md
 ```
 
-Each application service has its own Dockerfile and npm dependency files. A separate Dockerfile is provided for the integration test runner.
+Each service has its own Dockerfile, npm manifest and lockfile. The test runner has a separate Dockerfile. Shared libraries are copied into the service directories; if the shared source is edited, run `bash scripts/sync-shared.sh` and review the changes.
 
-The `.secrets/` directory is generated locally and is excluded from version control and Docker build contexts.
+The generated `.secrets/` and default legacy runtime directory `.local-run/` are excluded from Git and the Docker build context, along with local environment files and dependency directories.
 
 ## 5. Docker Deployment
 
 ### 5.1 Prerequisites
 
-- Git
-- Docker Engine
-- Docker Compose v2
-- OpenSSL
+Git, Docker Engine, Docker Compose v2 with `--wait` support, Bash, OpenSSL and curl are required. Compose builds the application images from source, so it does not require access to the private Microshop application packages. Access to upstream images and npm dependencies is required unless already cached.
 
-The Docker configuration builds application images directly from the repository. Access to the private Microshop packages is not required for this deployment method.
-
-### 5.2 Clone the Repository
+### 5.2 Clone and generate secrets
 
 ```bash
 git clone https://github.com/abdosaad203/Electro-Pi-project.git
-
 cd Electro-Pi-project
-```
-
-Run the remaining project commands from the repository root.
-
-### 5.3 Generate Application Secrets
-
-```bash
 ./scripts/generate-secrets.sh
 ```
 
-The script generates five random credentials and stores them in `.secrets/`.
+Run project commands from the repository root. The generator creates five random credentials and preserves existing non-empty secret files. Do not regenerate credentials for an initialized database without planning credential rotation.
 
-Existing non-empty secret files are preserved. This prevents credentials from changing unintentionally between deployments.
-
-### 5.4 Validate Docker Compose
+### 5.3 Validate, build and start
 
 ```bash
 docker compose config --quiet
-```
-
-A successful exit confirms that Docker Compose accepts the configuration.
-
-### 5.5 Build and Start the Application
-
-```bash
 docker compose up -d --build --wait --wait-timeout 300
 ```
 
-Docker Compose builds the five application images, starts PostgreSQL and Redis, and starts the application services according to their configured dependencies.
-
-Health checks are used to determine service readiness.
-
-The deployment uses the following image names:
+Compose builds the five application images and starts PostgreSQL and Redis. The configured dependencies and health checks control the startup sequence.
 
 | Component | Image |
 |---|---|
@@ -204,160 +145,92 @@ The deployment uses the following image names:
 | PostgreSQL | `postgres:17-trixie` |
 | Redis | `redis:7.4-bookworm` |
 
-The application services run on internal Docker networks. Only the gateway has a published host port.
+The upstream database tags may change over time. They are separate from the previously mirrored GHCR data-store image tags used by Helm.
 
-### 5.6 Verify the Deployment
+### 5.4 Verify health and access the frontend
 
 ```bash
 docker compose ps
-
 curl -fsS http://localhost:8080/api/health
 ```
 
-The expected result is seven running, healthy containers and an application health response with an overall status of `ok`.
+The expected state is seven healthy containers. Check the overall `status`, the individual service statuses, each backend's `db` and `redis` values, the notification `consumer` and the gateway's Redis status.
 
-The health response should also be checked for the individual service states.
+Open <http://localhost:8080>.
 
-Open the application at:
+The administrator email is `admin@shop.local`. The generated password is stored in `.secrets/admin_password`; read it privately for sign-in. Do not include the password in committed files or shared logs. API integration tests passed previously. A separate manual browser sign-in was not recorded.
 
-http://localhost:8080
-
-Administrator account:
-
-| Field | Value |
-|---|---|
-| Email | `admin@shop.local` |
-| Password | Stored in `.secrets/admin_password` |
-
-Read the generated password privately when signing in. Do not include the password in screenshots, logs, or committed documentation.
-
-### 5.7 Run Integration Tests
+### 5.5 Run integration tests
 
 ```bash
 docker compose --profile test run --rm --no-deps --build -T tests
 ```
 
-The test container executes `scripts/test.sh` against the running application.
+The test container runs `scripts/test.sh` on the backend network. It can reach the gateway, Product Service, PostgreSQL and Redis without publishing internal service ports.
 
-It runs inside the backend network and can access the required internal services, PostgreSQL, and Redis without publishing their ports on the host.
+The API integration suite contains 21 tests. The recorded local runs passed 21/21. The CI build-and-test job also passed. Browser tests are optional and were not recorded as executed. Use development data only because the tests can modify application state.
 
-The integration suite covers application behavior, API health, and security-related checks.
-
-The verified local test run completed with 21 passed tests and no failures.
-
-Run integration tests against development data only, as the tests can modify application state.
-
-Browser tests were not executed during the recorded verification.
-
-### 5.8 Stop the Application
+### 5.6 Stop the stack
 
 ```bash
 docker compose down
 ```
 
-This removes the Compose containers and networks while preserving named volumes.
+Named data volumes are retained. Do not use `down -v` unless their deletion is intended.
 
-PostgreSQL and Redis data are retained unless their volumes are explicitly removed.
+### 5.7 Legacy development mode
+
+`scripts/run-local.sh` supports development without Docker. It requires the local PostgreSQL, Redis and Node.js toolchains and privately supplied `JWT_SECRET`, `INTERNAL_TOKEN` and `ADMIN_PASSWORD` values.
+
+```bash
+bash scripts/run-local.sh
+bash scripts/run-local.sh --test
+```
+
+These are alternative invocation examples, not commands to run two simultaneous stacks. The legacy mode uses local PostgreSQL trust authentication and unauthenticated Redis. It is not the hardened deployment used for the Docker or Kubernetes acceptance criteria. Actual legacy-mode startup was not independently verified.
 
 ## 6. Private Container Registry
 
-### 6.1 Registry Configuration
+Registry namespace: `ghcr.io/abdosaad203`.
 
-GitHub Container Registry is used to store private deployment images.
-
-Registry namespace:
-
-```text
-ghcr.io/abdosaad203
-```
-
-Seven deployment packages were published:
-
-| Package | Purpose |
+| Package | GitHub Actions access |
 |---|---|
-| `microshop-gateway` | Gateway and frontend |
-| `microshop-user-service` | User Service |
-| `microshop-product-service` | Product Service |
-| `microshop-order-service` | Order Service |
-| `microshop-notification-service` | Notification Service |
-| `microshop-postgres` | PostgreSQL |
-| `microshop-redis` | Redis |
+| `microshop-gateway` | Write |
+| `microshop-user-service` | Write |
+| `microshop-product-service` | Write |
+| `microshop-order-service` | Write |
+| `microshop-notification-service` | Write |
+| `microshop-postgres` | Read |
+| `microshop-redis` | Read |
 
-The first published deployment images use the following Git commit SHA tag:
+The original seven private packages were published with tag `f70d601a98d4d147ddb67ad37e0f0911d502998a`. The five application images were built from source; the PostgreSQL and Redis images were mirrored from upstream.
 
-```text
-f70d601a98d4d147ddb67ad37e0f0911d502998a
-```
-
-The five application images were built from the project source. PostgreSQL and Redis were mirrored from their upstream images.
-
-All seven packages were configured as private.
-
-[Needs verification: Confirm package visibility and available image tags at the time of submission.]
-
-### 6.2 Docker Authentication
-
-Authenticate to GHCR using a GitHub personal access token with the required package permissions:
+To pull a private image, use a GitHub token with the required package read access:
 
 ```bash
 docker login ghcr.io -u abdosaad203
-```
-
-Enter the token when prompted for the password.
-
-Pull the published gateway image:
-
-```bash
 docker pull ghcr.io/abdosaad203/microshop-gateway:f70d601a98d4d147ddb67ad37e0f0911d502998a
 ```
 
-Authenticated Docker access to the private gateway image was verified during local testing.
+Enter the token privately at the password prompt. Docker authentication and a gateway pull were verified previously.
 
-### 6.3 Image Tagging
+The workflow publishes the five application images with `GITHUB_SHA`. Successful publication was recorded in Run #33 at commit `2890451` and Run #36 at commit `488158a`. The short commit identifiers are not image tags; use the complete SHA when selecting a CI-published image. The Helm data-store tags remain unchanged.
 
-Application images published by the CI workflow are tagged using `GITHUB_SHA`, which identifies the source commit associated with the workflow run.
+For GitHub Actions, configure the repository's access under each package's **Manage Actions access** settings. The five application packages require Write access; the two existing database packages require Read access. Package access is separate from the permissions requested by the workflow's token. The first publication attempt failed with `permission_denied: write_package`; the retry succeeded after correcting package permissions.
 
-The PostgreSQL and Redis images retain their previously published tags in the Helm values.
+The packages were configured as private. Recheck their current visibility and the published application tags before submission. Private packages may not be visible to reviewers without authorization; building the application from the public source with Docker Compose remains available.
 
-Updating an application image tag does not automatically change the database image tags.
-
-SHA-based tags provide traceability between source revisions and container images. They are not a substitute for digest pinning or registry-side tag immutability.
-
-### 6.4 Registry Permissions
-
-The repository is granted the following GitHub Actions package permissions:
-
-| Packages | Required Permission |
-|---|---|
-| Five application packages | Write |
-| PostgreSQL and Redis packages | Read |
-
-Write access is required to publish application images. Read access is sufficient for deployment and vulnerability testing of the existing database images.
-
-The workflow uses GitHub's automatically generated `GITHUB_TOKEN` for registry authentication.
-
-Local Kubernetes deployments use a separate registry credential with read access.
+SHA tags identify source revisions but do not guarantee registry-enforced tag immutability. The PostgreSQL package has recorded vulnerabilities (see Section 14).
 
 ## 7. Kubernetes Deployment
 
-### 7.1 Prerequisites
+### 7.1 Prerequisites and scope
 
-- Docker
-- Kubernetes or k3d
-- kubectl
-- Helm
-- OpenSSL
-- Authorized access to the private GHCR packages
+Docker, k3d or a compatible Kubernetes cluster, kubectl, Helm, OpenSSL and authorized GHCR access are required. The recorded configuration uses K3s `v1.35.12-k3s1` in a single-node k3d cluster with `local-path` storage.
 
-The local development environment uses a single-node k3d cluster running K3s.
+The following instructions are for a fresh local environment. For an existing cluster or release, inspect its state first. Do not overwrite Secrets or delete PVCs to repeat the setup.
 
-The Helm chart contains all seven application and data-store components.
-
-The following instructions describe deployment into a new local environment. Existing clusters, namespaces, secrets, and Helm releases should be inspected before running creation commands again.
-
-### 7.2 Create the Local Cluster
-
-For a new environment:
+### 7.2 Create the local cluster
 
 ```bash
 k3d cluster create microshop \
@@ -373,51 +246,38 @@ k3d cluster create microshop \
     --wait
 ```
 
-Traefik, ServiceLB, and Metrics Server are disabled because they are not required for this local deployment.
+Skip cluster creation if `microshop` already exists.
 
-If the cluster already exists, use it instead of creating another cluster.
-
-### 7.3 Configure Cluster Access
+### 7.3 Isolate the kubeconfig
 
 ```bash
 mkdir -p "$HOME/.kube"
-
-k3d kubeconfig get microshop \
-    > "$HOME/.kube/microshop-k3d.yaml"
-
+(umask 077; k3d kubeconfig get microshop > "$HOME/.kube/microshop-k3d.yaml")
 chmod 600 "$HOME/.kube/microshop-k3d.yaml"
 
-export KUBECONFIG="$HOME/.kube/microshop-k3d.yaml"
+k() {
+    kubectl --kubeconfig "$HOME/.kube/microshop-k3d.yaml" \
+        --context k3d-microshop "$@"
+}
 
-kubectl get nodes
+h() {
+    helm --kubeconfig "$HOME/.kube/microshop-k3d.yaml" \
+        --kube-context k3d-microshop "$@"
+}
 
-kubectl get storageclass
+k get nodes
+k get storageclass
 ```
 
-The dedicated kubeconfig separates this development cluster from other Kubernetes environments.
+Use these functions in the same shell throughout the local deployment. Recreate them if opening another terminal. They explicitly select the local cluster rather than an unrelated staging or production context.
 
-Verify that the active context is `k3d-microshop` before executing deployment commands. Do not use an unrelated staging or production context.
-
-The local cluster uses the `local-path` storage class.
-
-### 7.4 Create the Namespace and Application Secrets
-
-Generate the secrets if they do not already exist:
+### 7.4 Create the namespace and application Secrets
 
 ```bash
 ./scripts/generate-secrets.sh
-```
+k create namespace microshop
 
-Create the namespace:
-
-```bash
-kubectl create namespace microshop
-```
-
-Create the Kubernetes Secret:
-
-```bash
-kubectl -n microshop create secret generic microshop-secrets \
+k -n microshop create secret generic microshop-secrets \
     --from-file=postgres_password=.secrets/postgres_password \
     --from-file=redis_password=.secrets/redis_password \
     --from-file=jwt_secret=.secrets/jwt_secret \
@@ -425,67 +285,46 @@ kubectl -n microshop create secret generic microshop-secrets \
     --from-file=admin_password=.secrets/admin_password
 ```
 
-These commands are intended for a new namespace.
+These creation commands are for a new namespace. The Helm chart references the existing Secret and does not embed credential values.
 
-Do not replace existing database credentials without considering the credentials already stored in persistent database data.
+### 7.5 Configure registry authentication
 
-### 7.5 Configure Registry Authentication
-
-Create a Kubernetes registry Secret using a GitHub token with read access to the private packages.
+Use a token with read access to the seven private packages. Do not reuse a write token unnecessarily.
 
 ```bash
 (
     set -euo pipefail
     set +x
     umask 077
-
     config=$(mktemp)
-
     trap 'rm -f "$config"' EXIT
 
-    read -r -s -p "GHCR read-only PAT: " token
+    read -r -s -p "GHCR read-only PAT: " token </dev/tty
     printf '\n'
-
     test -n "$token"
 
     auth=$(printf '%s:%s' 'abdosaad203' "$token" | base64 -w0)
-
     unset token
-
-    printf '{"auths":{"ghcr.io":{"auth":"%s"}}}\n' "$auth" \
-        > "$config"
-
+    printf '{"auths":{"ghcr.io":{"auth":"%s"}}}\n' "$auth" > "$config"
     unset auth
 
-    kubectl -n microshop create secret generic microshop-ghcr \
+    k -n microshop create secret generic microshop-ghcr \
         --type=kubernetes.io/dockerconfigjson \
         --from-file=.dockerconfigjson="$config"
 )
+
+k -n microshop get secrets microshop-secrets microshop-ghcr
 ```
 
-The Helm chart references `microshop-ghcr` through `imagePullSecrets`.
+Expected Secret metadata: `Opaque` with five keys for `microshop-secrets`, and `kubernetes.io/dockerconfigjson` with one key for `microshop-ghcr`. Do not print or decode credential values. The chart references the registry Secret through `imagePullSecrets`.
 
-The token is entered without being displayed in the terminal. The temporary registry configuration is removed when the command finishes.
-
-Verify that both required Secrets exist:
-
-| Secret | Type | Expected Keys |
-|---|---|---:|
-| `microshop-secrets` | `Opaque` | 5 |
-| `microshop-ghcr` | `kubernetes.io/dockerconfigjson` | 1 |
-
-Secret values should not be printed during verification.
-
-### 7.6 Validate the Helm Chart
+### 7.6 Validate the Helm chart
 
 ```bash
-helm lint helm/microshop
-
-helm template microshop helm/microshop \
-    --namespace microshop
+h lint helm/microshop
+h lint helm/microshop -f helm/microshop/values-scaled.yaml
+h template microshop helm/microshop --namespace microshop
 ```
-
-The chart renders 26 Kubernetes resources:
 
 | Resource | Count |
 |---|---:|
@@ -496,455 +335,190 @@ The chart renders 26 Kubernetes resources:
 | ConfigMaps | 1 |
 | Total | 26 |
 
-Helm linting, server-side Kubernetes validation, and Kubeconform validation passed during local testing.
-
-These checks validate configuration and schema compatibility; they do not establish that the application can complete startup.
+Helm lint, server-side validation and Kubeconform passed during local testing. Runtime readiness was subsequently verified in the CI/CD deployment.
 
 ### 7.7 Deploy PostgreSQL and Redis
 
+The example uses the original published application tag. To deploy a newer application release, first confirm that its full SHA exists in all five application packages, then override `imageTag` with that SHA.
+
 ```bash
-helm upgrade --install microshop helm/microshop \
+app_image_tag=f70d601a98d4d147ddb67ad37e0f0911d502998a
+
+h upgrade --install microshop helm/microshop \
     --namespace microshop \
+    --set-string imageTag="$app_image_tag" \
     --set appReplicas=0 \
-    --wait \
-    --timeout 10m
+    --wait --timeout 10m
 ```
 
-Setting `appReplicas=0` keeps the five application deployments scaled down while PostgreSQL and Redis initialize.
+This scales the application deployments to zero while the databases initialize. Do not run this on an existing serving release without accepting the resulting application downtime. Continue only after both PostgreSQL and Redis are ready.
 
-The database deployments remain configured with one replica each.
-
-This startup sequence reduces application restart loops while their dependencies are unavailable.
-
-Continue only after PostgreSQL and Redis are ready.
-
-### 7.8 Deploy Application Services
+### 7.8 Start and initialize application services
 
 ```bash
-helm upgrade microshop helm/microshop \
-    --namespace microshop \
-    --reuse-values \
-    --set appReplicas=1 \
-    --wait \
-    --timeout 10m
+h upgrade microshop helm/microshop \
+    --namespace microshop --reuse-values \
+    --set appReplicas=1 --wait --timeout 10m
 ```
 
-Application services initially run with one replica each.
+The first application startup uses one replica per service to reduce concurrent migration and product-seeding races. Scale only after initialization and readiness checks succeed.
 
-The initialization sequence avoids concurrent database migration and seed operations during the first deployment.
-
-Once the services are ready and application initialization has completed, the stateless services can be scaled.
-
-### 7.9 Scale Stateless Services
+### 7.9 Scale stateless services
 
 ```bash
-helm upgrade microshop helm/microshop \
-    --namespace microshop \
-    --reuse-values \
+h upgrade microshop helm/microshop \
+    --namespace microshop --reuse-values \
     -f helm/microshop/values-scaled.yaml \
-    --wait \
-    --timeout 10m
+    --wait --timeout 10m
 ```
 
-The `values-scaled.yaml` file contains:
+`values-scaled.yaml` sets `appReplicas: 2`.
 
-```yaml
-appReplicas: 2
-```
+| Deployment | Target replicas | Ready in Run #36 |
+|---|---:|---:|
+| Gateway | 2 | 2/2 |
+| User Service | 2 | 2/2 |
+| Product Service | 2 | 2/2 |
+| Order Service | 2 | 2/2 |
+| Notification Service | 2 | 2/2 |
+| PostgreSQL | 1 | 1/1 |
+| Redis | 1 | 1/1 |
+| Total | 12 | 12/12 |
 
-The target deployment configuration is:
-
-| Component | Replicas |
-|---|---:|
-| Gateway | 2 |
-| User Service | 2 |
-| Product Service | 2 |
-| Order Service | 2 |
-| Notification Service | 2 |
-| PostgreSQL | 1 |
-| Redis | 1 |
-| Total | 12 |
-
-The two-replica configuration was verified through Helm rendering.
-
-[Needs verification: Confirm that all 12 pods become ready during a complete Kubernetes deployment.]
-
-### 7.10 Verify Kubernetes Resources
+### 7.10 Verify resources and access the gateway
 
 ```bash
-kubectl -n microshop get deployments
-
-kubectl -n microshop get pods
-
-kubectl -n microshop get services
-
-kubectl -n microshop get pvc
-
-kubectl -n microshop get networkpolicies
+k -n microshop get deployments,pods,services,pvc,networkpolicies
+k -n microshop port-forward --address 127.0.0.1 service/gateway 8080:8080
 ```
 
-The expected deployment state is:
-
-- Seven deployments with the configured replica counts available.
-- Twelve ready pods after scaling.
-- Seven `ClusterIP` services.
-- Two bound PersistentVolumeClaims.
-- Nine NetworkPolicies.
-
-A Helm release with the status `deployed` indicates that the release resources were submitted successfully. Application readiness must be verified separately.
-
-### 7.11 Access the Gateway
-
-Start local port-forwarding:
-
-```bash
-kubectl -n microshop port-forward \
-    --address 127.0.0.1 \
-    service/gateway 8080:8080
-```
-
-From another terminal:
+From a second terminal:
 
 ```bash
 curl -fsS http://127.0.0.1:8080/api/health
 ```
 
-The expected overall application health status is `ok`, with all individual service health checks passing.
+Ensure that the Compose gateway or another process is not occupying port 8080 before forwarding. Inspect the individual health fields rather than relying only on the overall status or Helm's release status.
 
-The frontend is accessible at:
-
-http://localhost:8080
-
-If the Docker Compose gateway or another process already uses port 8080, resolve that port conflict before starting port-forwarding.
-
-[Needs verification: Complete Kubernetes gateway access and application health testing.]
+The full Kubernetes deployment, scaling and gateway health verification succeeded on the temporary GitHub-hosted k3d cluster in Run #36. The local VM deployment had separate startup difficulties; it was not shown to reach the same final state (see Section 14).
 
 ## 8. Kubernetes Configuration and Security
 
-### 8.1 Workload Configuration
+The chart defines resource requests and limits, TCP startup and liveness probes for application containers, HTTP readiness probes, database-specific readiness checks, non-root security contexts, read-only root filesystems, dropped capabilities, disabled privilege escalation, `RuntimeDefault` seccomp and disabled automatic service account token mounting.
 
-The Helm chart configures:
+### 8.1 Network policies
 
-- Startup, readiness, and liveness probes.
-- CPU and memory requests and limits.
-- Configurable application replica counts.
-- Non-root container execution.
-- Read-only root filesystems.
-- Dropped Linux capabilities.
-- Disabled privilege escalation.
-- `RuntimeDefault` seccomp profiles.
-- Disabled automatic service account token mounting.
+The namespace uses default-deny ingress and egress with explicit rules for the required traffic.
 
-Application startup and liveness probes use TCP checks. Application readiness probes use the existing `/health` endpoints.
-
-PostgreSQL and Redis use service-specific readiness checks.
-
-### 8.2 NetworkPolicies
-
-Network traffic is restricted through a default-deny policy and explicit allow rules.
-
-| Source | Permitted Destination |
+| Source | Permitted destination |
 |---|---|
-| Gateway | User, Product, Order, and Notification Services |
-| Gateway | Redis |
+| Gateway | Four backend services and Redis |
 | User Service | PostgreSQL and Redis |
 | Product Service | PostgreSQL and Redis |
-| Order Service | Product Service, PostgreSQL, and Redis |
+| Order Service | Product Service, PostgreSQL and Redis |
 | Notification Service | PostgreSQL and Redis |
 | Application services | Kubernetes DNS |
 
-The rules restrict connections to the required destination services and ports.
+The NetworkPolicy controller was tested locally using temporary pods: the baseline connection was allowed, default-deny blocked it, and an explicit allow rule restored connectivity. The temporary test resources were removed. Run #36 confirmed nine deployed policies and healthy application communication under the configured rules. An exhaustive negative traffic test for every application-specific rule was not recorded.
 
-The NetworkPolicy controller was tested using two temporary pods:
+### 8.2 Persistent storage
 
-| Test | Observed Result |
-|---|---|
-| Connectivity before applying policies | Allowed |
-| Connectivity after applying default-deny | Blocked |
-| Connectivity after adding an explicit allow rule | Allowed |
+| Component | PVC | Requested capacity | Access mode | Storage class |
+|---|---|---:|---|---|
+| PostgreSQL | `postgres-data` | 1 GiB | ReadWriteOnce | `local-path` |
+| Redis | `redis-data` | 512 MiB | ReadWriteOnce | `local-path` |
 
-The temporary resources were removed after the test.
+Both data-store deployments use `Recreate` and one replica. The PostgreSQL initialization SQL creates four databases. Redis uses authenticated access and append-only persistence. Both PVCs were Bound locally and in the successful deployment workflow.
 
-This confirms that the local cluster enforces NetworkPolicies. It does not independently verify every application-specific traffic rule.
-
-[Needs verification: Test permitted and prohibited connections between the deployed Microshop services.]
-
-### 8.3 Persistent Storage
-
-PostgreSQL and Redis use separate PersistentVolumeClaims.
-
-| Component | PVC | Capacity | Access Mode |
-|---|---|---:|---|
-| PostgreSQL | `postgres-data` | 1 GiB | ReadWriteOnce |
-| Redis | `redis-data` | 512 MiB | ReadWriteOnce |
-
-Both PVCs use the `local-path` storage class.
-
-PostgreSQL initializes the four application databases through the configured initialization SQL.
-
-Redis is configured with authenticated access and append-only persistence.
-
-Both database deployments use the `Recreate` strategy to avoid overlapping database replicas during normal deployment updates.
-
-The two PVCs reached the `Bound` state during local deployment.
-
-[Needs verification: Confirm data retention across database pod recreation.]
-
-Local-path storage is node-dependent and does not provide replicated storage or node-level high availability.
+Data retention across Kubernetes database pod recreation and node failure was not independently verified. Local-path storage and the Helm keep annotation are not backups or replicated storage.
 
 ## 9. Secrets Management
 
-### 9.1 Application Secrets
-
-The project manages five application credentials:
-
-| Secret | Purpose |
+| Secret file | Purpose |
 |---|---|
-| `postgres_password` | PostgreSQL authentication |
+| `postgres_password` | Database authentication |
 | `redis_password` | Redis authentication |
 | `jwt_secret` | JWT signing |
 | `internal_token` | Internal service authentication |
 | `admin_password` | Administrator authentication |
 
-The `scripts/generate-secrets.sh` script uses OpenSSL to generate 32 random bytes for each credential, encoded as 64 hexadecimal characters.
+`scripts/generate-secrets.sh` generates 32 random bytes per credential with OpenSSL, encoded as 64 hexadecimal characters, and stores them under `.secrets/`. Existing non-empty files are preserved.
 
-The values are stored in separate files under `.secrets/`.
+Docker Compose mounts required secrets under `/run/secrets`. The entrypoint reads the files to provide runtime configuration. PostgreSQL reads its password from a file, and Redis generates its runtime configuration from the mounted password file.
 
-### 9.2 Docker Secrets
+Kubernetes uses service-specific Secret volume mounts. `microshop-secrets` stores application credentials, while `microshop-ghcr` stores registry authentication. The Helm templates reference existing Secrets. Kubernetes base64 encoding does not itself provide encryption at rest.
 
-Docker Compose mounts the required credentials as files under `/run/secrets`.
+The generated values were checked against staged Git content before commits. Gitleaks reported zero detected leaks across eight commits at the recorded `2890451` checkpoint. Run #36 also passed the workflow's Git secret scan and image secret scans for the five application images. These are scanner results, not a guarantee that every historical Git object or image layer contains no credentials. The inherited history included demonstration credential literals; the identified values were replaced in the current configuration.
 
-The application entrypoint reads the secret files and supplies the corresponding runtime configuration to each service.
+### Production recommendations (not implemented)
 
-PostgreSQL reads its password through the configured password-file mechanism.
-
-Redis reads its password from a mounted secret and generates its runtime configuration.
-
-Credentials are not supplied as literal values in the Docker Compose configuration.
-
-### 9.3 Kubernetes Secrets
-
-Kubernetes uses the `microshop-secrets` Secret to store application credentials.
-
-Each workload mounts only the secret files required by that component.
-
-Registry authentication is handled separately by `microshop-ghcr`.
-
-The Helm chart references existing Secrets rather than embedding credential values in its templates or values files.
-
-Kubernetes Secret data is base64-encoded. Base64 encoding alone does not provide encryption at rest.
-
-### 9.4 Source Control and Image Protection
-
-The `.secrets/` directory is excluded through `.gitignore` and `.dockerignore`.
-
-The generated credential values were checked against staged Git content before commits.
-
-Gitleaks was also executed against the available local Git history. The recorded scan covered five commits and reported no detected leaks.
-
-These checks reduce the risk of accidental credential exposure but do not constitute proof that every historical Git object or container image layer is free of secrets.
-
-The CI workflow includes an additional image secret-scanning step.
-
-[Needs verification: Complete the CI image secret scan and repeat the Git history scan against the final submission commit.]
-
-### 9.5 Production Recommendations
-
-A production deployment should use an external secrets management system, such as HashiCorp Vault integrated with External Secrets Operator.
-
-This would centralize credential management and reduce reliance on manually created secret files.
-
-Additional production considerations include:
-
-- Kubernetes Secret encryption at rest.
-- Least-privilege RBAC.
-- Credential rotation procedures.
-- Separate database users and permissions for individual services.
-- Short-lived registry credentials.
-- Auditing and monitoring of secret access.
-
-These are recommendations and are not implemented as part of the current project.
+Use a secrets manager such as Vault with External Secrets Operator, Kubernetes encryption at rest, least-privilege RBAC, separate database users, credential rotation, short-lived registry credentials and audit logging. These are production recommendations, not features verified by this project.
 
 ## 10. CI/CD Pipeline
 
-The CI/CD pipeline is defined in `.github/workflows/ci-cd.yml`.
-
-It runs on push, pull request, and manual workflow dispatch events
-using GitHub-hosted Ubuntu 24.04 runners.
-
-### Pipeline Stages
+Workflow: `.github/workflows/ci-cd.yml`. The workflow uses GitHub-hosted `ubuntu-24.04` runners and supports push, pull request and manual dispatch events.
 
 | Job | Responsibility |
 |---|---|
-| Security and Configuration Checks | Gitleaks, Hadolint, CodeQL, Helm and Kubeconform validation |
-| Build, Test, Scan and Publish | Dependency scanning, Docker builds, integration tests, image scanning and GHCR publication |
-| Kubernetes Deployment | Manual deployment, replica scaling and application health verification |
-| Vulnerability Gate Test | Independent negative test using a previously identified vulnerable image |
-
-The main jobs are connected using the GitHub Actions `needs` keyword.
-A failed prerequisite job prevents dependent jobs from running.
-
-### Pipeline Flow
-
-### 10.2 Pipeline Flow
+| 01 - Security and Configuration Checks | Gitleaks, Hadolint, CodeQL, Helm and Kubeconform |
+| 02 - Build, Test, Scan and Publish | Dependency scanning, Docker builds, integration tests, image vulnerability and secret scans, GHCR publication |
+| 03 - Kubernetes Deployment | Manual deployment, initialization, scaling and health verification |
+| 04 - Vulnerability Gate Test | Independent manual test using a previously identified vulnerable image |
 
 ```mermaid
 flowchart TD
-    Source[Push or Pull Request] --> Security[Security Checks]
-    Security --> Build[Build Docker Images]
-    Build --> Tests[Integration Tests]
-    Tests --> Scan[Image Security Gate]
-
+    Source[Push or Pull Request] --> Security[01: Security and Configuration Checks]
+    Manual[Manual deploy mode] --> Security
+    Security --> Build[02: Build and Integration Tests]
+    Build --> Scan[Image Vulnerability and Secret Scans]
     Scan -->|Pass on main| Registry[Private GHCR]
     Scan -->|Fail| Block[Block Publication]
-
-    Registry --> Manual[Manual Deployment]
-    Manual --> Kubernetes[Kubernetes Cluster]
+    Registry -->|Manual deploy mode| Kubernetes[03: Kubernetes Deployment]
     Kubernetes --> Health[Health Verification]
+    Negative[Manual test-security-gate mode] --> Gate[04: Scan previously vulnerable image]
+    Gate -->|Fixable vulnerabilities detected| ExpectedFailure[Expected workflow failure]
 ```
 
-The CI job performs the following operations:
+The main jobs are connected with `needs`. Job 02 does not run if Job 01 fails, and Job 03 requires a successful Job 02. The build, integration tests, image scans and publication share one runner job so the same built images are tested, scanned and pushed. A failed scan blocks publication. Publication is restricted to eligible events on `main`, not pull requests.
 
-1. Checkout the repository.
-2. Scan the Git history using Gitleaks.
-3. Lint Dockerfiles using Hadolint.
-4. Analyze application source code using CodeQL.
-5. Scan application dependencies using Trivy.
-6. Render and validate Kubernetes manifests using Helm and Kubeconform.
-7. Generate temporary application credentials.
-8. Build the application images and start Docker Compose.
-9. Verify application health.
-10. Run the integration test suite.
-11. Scan the application images for vulnerabilities.
-12. Scan the application images for embedded secrets.
-13. Authenticate to GHCR and publish application images when the required conditions are satisfied.
-14. Stop the test stack and clean up registry authentication.
+`GITHUB_TOKEN` is used for GHCR authentication. Test and temporary deployment application credentials are generated at runtime; no credential values are hardcoded in the workflow. Job 01 requests security-event permissions, Job 02 requests package-write permission, and the deploy and negative-test jobs request package-read permission.
 
-The publication steps run on `main` for eligible push and manual deployment events. They are skipped for pull requests.
+### 10.1 Manual deployment
 
-### 10.3 Image Vulnerability Gate
+Open <https://github.com/abdosaad203/Electro-Pi-project/actions/workflows/ci-cd.yml>, select **Run workflow**, choose `main`, and select `deploy`.
 
-The workflow uses the existing image-scanning script:
+After CI succeeds, the deployment job installs k3d and kubectl with checksum verification, creates a temporary cluster named `microshop-ci`, creates application and registry Secrets, deploys the databases, initializes the application at one replica per service, scales the application to two replicas per service and verifies the gateway health. The temporary cluster is deleted during workflow cleanup. This deployment is not a permanent production environment.
 
-```text
-scripts/scan-images.sh
-```
+Run #34 initially failed because the k3d checksum file referenced `_dist/k3d-linux-amd64` while the downloaded binary had no `_dist/` prefix. The workflow was corrected to verify the downloaded file against its published hash without disabling checksum verification. Run #36 subsequently completed successfully.
 
-The script scans the five application images using Trivy.
+### 10.2 Negative vulnerability-gate test
 
-Its vulnerability policy is configured to report fixable vulnerabilities with severity levels of `HIGH` and `CRITICAL`.
-
-The relevant scanner options are:
-
-```text
---severity HIGH,CRITICAL
---ignore-unfixed
---exit-code 10
-```
-
-When Trivy detects vulnerabilities matching this policy, the script returns a non-zero exit status.
-
-A failed scan prevents the subsequent image publication steps from running.
-
-The workflow publishes the same locally built application images that were tested and scanned. It does not rebuild them between scanning and publication.
-
-### 10.4 Credentials and Permissions
-
-The CI/CD workflow uses `secrets.GITHUB_TOKEN` for GHCR authentication.
-
-The five application credentials are generated at runtime for each test or deployment environment.
-
-No application passwords or personal access token values are hardcoded in the workflow.
-
-The workflow explicitly requests the permissions required for source access, package publication, package retrieval, and security result submission.
-
-The CI job has package-write permission, while publication is restricted by event and branch conditions. Separating package publication into a dedicated, more narrowly privileged job is a possible future improvement.
-
-### 10.5 Manual Workflow Modes
-
-Open the repository's GitHub Actions page:
-
-https://github.com/abdosaad203/Electro-Pi-project/actions
-
-Select **Microshop CI/CD**, choose **Run workflow**, and select the `main` branch.
-
-The workflow provides two manual modes:
-
-| Mode | Behavior |
-|---|---|
-| `deploy` | Build, test, scan, publish, and deploy the application |
-| `test-security-gate` | Scan a previously identified vulnerable PostgreSQL image |
-
-The vulnerability-gate test runs independently of the normal application build.
-
-### 10.6 Kubernetes Deployment Job
-
-The manual `deploy` mode runs the CI job before starting the deployment job.
-
-After CI succeeds, the deployment job:
-
-1. Installs the required Kubernetes tools.
-2. Creates a temporary single-node k3d cluster.
-3. Generates application credentials.
-4. Creates the application and registry Secrets.
-5. Deploys PostgreSQL and Redis.
-6. Deploys the five application services with one replica each.
-7. Scales the application services to two replicas each.
-8. Verifies Kubernetes resources and gateway health.
-9. Removes the temporary cluster.
-
-The five application images use the commit SHA associated with the workflow run. PostgreSQL and Redis retain the published image tags configured in Helm.
-
-The deployment environment is temporary and exists only for the duration of the workflow. It is intended to verify deployment and integration behavior, not to provide a persistent production environment.
-
-[Needs verification: Complete a successful manual Kubernetes deployment through GitHub Actions.]
-
-### 10.7 Negative Security Gate Test
-
-The `test-security-gate` mode scans the previously published PostgreSQL image using its recorded digest:
+Select `test-security-gate` in the manual workflow menu on `main`. Job 04 authenticates to GHCR, pulls the previously scanned PostgreSQL image by digest, tags it locally as `microshop/postgres-gate-test:local` and runs `scripts/scan-images.sh`.
 
 ```text
 ghcr.io/abdosaad203/microshop-postgres@sha256:bab97048e72a0b16e17189a01ea8a9f1b46b8299a42babc0fba699ddd2cf726a
 ```
 
-This image previously produced fixable HIGH and CRITICAL vulnerability findings.
-
-The expected result is a failed workflow caused by the vulnerability-scanning policy.
-
-A failure caused by registry authentication, network connectivity, or scanner initialization does not demonstrate that the vulnerability gate works.
-
-Because vulnerability database contents can change, the current scan result must be checked before treating the test as successful evidence of enforcement.
-
-[Needs verification: Execute the negative security-gate workflow and confirm the reason for its failure.]
+Run #37 failed as expected on December 31, 2026. Authentication, image pulling and Trivy database retrieval succeeded. The scanner reported 29 HIGH and 1 CRITICAL fixable vulnerabilities and the script exited with code 1. The negative test therefore demonstrated gate enforcement rather than an infrastructure or scanner initialization error. This mode does not publish images or deploy Kubernetes.
 
 ## 11. Security Tooling
 
-### 11.1 Tools and Policies
-
-| Tool | Purpose | Configured Policy |
+| Tool | Purpose | Configured policy |
 |---|---|---|
-| Gitleaks | Detect credentials in Git history | Findings fail CI |
-| Trivy Image | Detect known container image vulnerabilities | Fixable HIGH and CRITICAL findings fail CI |
-| Trivy Filesystem | Detect dependency vulnerabilities | Report findings |
-| Trivy Secret | Detect embedded secrets in application images | Findings fail CI |
-| Hadolint | Review Dockerfile practices | Errors fail CI; warnings are reported |
-| CodeQL | Static application security analysis | Submit findings to GitHub Code Scanning |
-| Kubeconform | Validate Kubernetes resource schemas | Invalid resources fail CI |
-| Dependabot | Propose dependency updates | Weekly update checks |
+| Gitleaks | Git history secret scanning | Findings block CI |
+| Hadolint | Dockerfile linting | Errors block CI; warnings remain visible |
+| CodeQL | Static application security analysis | Findings are submitted to GitHub Code Scanning |
+| Trivy filesystem | Dependency vulnerability scanning | Report HIGH and CRITICAL findings |
+| Trivy image | Application image vulnerability scanning | Fixable HIGH and CRITICAL findings block publication |
+| Trivy secret | Application image secret scanning | Findings block publication |
+| Kubeconform | Kubernetes manifest validation | Invalid resources block CI |
+| Dependabot | Automated dependency updates | Weekly checks and proposed pull requests |
 
-Actionlint is used locally to validate GitHub Actions workflow syntax, expressions, and embedded shell scripts.
+Actionlint was also used locally to validate the workflow and its embedded shell scripts.
 
-### 11.2 Gitleaks
+### 11.1 Image vulnerability scanning
 
-Gitleaks scans the available Git history for patterns associated with passwords, API keys, tokens, and other credentials.
-
-Redaction is enabled to prevent detected credential values from being displayed in scan output.
-
-The recorded local scan examined five commits and reported no detected leaks.
-
-### 11.3 Trivy Image Scanning
-
-The five application images can be scanned locally using:
+After building the application images, run:
 
 ```bash
 ./scripts/scan-images.sh \
@@ -955,294 +529,130 @@ The five application images can be scanned locally using:
     microshop/notification-service:local
 ```
 
-The script uses the `microshop_trivy_cache` Docker volume to preserve the vulnerability database between scans.
+The script uses Trivy `0.77.0` on temporary image archives with a reusable `microshop_trivy_cache` volume. It selects `HIGH,CRITICAL`, ignores findings without a known fix and returns a non-zero status if matching vulnerabilities or scanner errors occur. A finding exit code of 10 from Trivy is mapped to a failing script result. The CI job shares the Trivy database cache with dependency scanning.
 
-All five application images passed the recorded local scan for fixable HIGH and CRITICAL vulnerabilities.
+### 11.2 Recorded security results
 
-This result applies to the images and vulnerability database available at the time of that scan.
+The five application images passed the configured gate locally and in the successful CI/CD runs. A local dependency scan examined six npm lockfiles and reported zero HIGH/CRITICAL findings using the cached vulnerability database; this is not a fresh database scan or proof of absence of other findings. The CI dependency scanner is report-only (`--exit-code 0`).
 
-The CI workflow repeats vulnerability scanning on newly built application images before publication.
+All six Dockerfiles passed the configured Hadolint error threshold. Five application Dockerfiles reported `DL3008` warnings for unpinned apt package versions. Kubeconform reported 26 valid resources, zero invalid resources, zero errors and zero skipped resources. CodeQL executed successfully in Job 01. Successful analysis does not mean that no security alerts exist.
 
-### 11.4 Trivy Dependency Scanning
+### 11.3 Dependabot and alert review
 
-Trivy scans npm dependency information from the project's `package-lock.json` files.
+`.github/dependabot.yml` schedules updates for npm, Docker, Docker Compose and GitHub Actions. Dependabot executed and generated update pull requests. The update branches were subsequently removed without merging the proposed dependency changes into `main`. Dependabot remains configured and may create new branches for future updates.
 
-The dependency-scanning step is configured with `--exit-code 0` so vulnerability findings are reported without independently blocking publication.
-
-The application image vulnerability gate remains mandatory.
-
-The recorded local dependency scan used a previously downloaded vulnerability database and examined six lockfiles:
-
-| Lockfile | HIGH/CRITICAL Findings |
-|---|---:|
-| `services/gateway/package-lock.json` | 0 |
-| `services/user-service/package-lock.json` | 0 |
-| `services/product-service/package-lock.json` | 0 |
-| `services/order-service/package-lock.json` | 0 |
-| `services/notification-service/package-lock.json` | 0 |
-| `tests/package-lock.json` | 0 |
-
-The local scan was performed offline using cached vulnerability information. Its results do not establish the absence of vulnerabilities disclosed after the database was downloaded.
-
-### 11.5 Hadolint
-
-Hadolint checks Dockerfiles for configuration errors and deviations from recommended Dockerfile practices.
-
-The workflow uses the following failure threshold:
-
-```text
---failure-threshold error
-```
-
-All six Dockerfiles passed this threshold during local testing.
-
-The five application Dockerfiles produced `DL3008` warnings concerning unpinned package versions in `apt-get install` commands.
-
-The warnings remain visible in the lint output and do not block CI under the configured policy.
-
-### 11.6 CodeQL
-
-CodeQL performs static analysis of JavaScript and TypeScript source code to identify potential security weaknesses.
-
-The workflow uses CodeQL initialization and analysis actions, with results submitted to GitHub Code Scanning.
-
-CodeQL is configured but has not completed a verified workflow execution.
-
-[Needs verification: Confirm successful CodeQL analysis and review the resulting security alerts.]
-
-### 11.7 Kubernetes Manifest Validation
-
-Kubeconform validates the Kubernetes manifests generated by Helm against Kubernetes API schemas.
-
-The workflow enables strict validation using Kubernetes schema version `1.35.0`.
-
-The recorded local validation returned:
-
-```text
-Summary: 26 resources found parsing stdin - Valid: 26, Invalid: 0, Errors: 0, Skipped: 0
-```
-
-Schema validation does not replace runtime checks, network policy testing, or application health verification.
-
-### 11.8 Dependabot
-
-Configuration file:
-
-```text
-.github/dependabot.yml
-```
-
-Dependabot is configured to check the following ecosystems weekly:
-
-| Ecosystem | Scope |
-|---|---|
-| npm | Five application services and the integration test dependencies |
-| Docker | Application and test Dockerfiles |
-| Docker Compose | Images referenced by the Compose configuration |
-| GitHub Actions | Workflow action versions |
-
-Updates are proposed through pull requests so they can be reviewed and tested before merging.
-
-Dependabot alerts, security updates, and version updates were enabled in the repository settings.
-
-Four Dependabot update jobs were observed in the GitHub Actions queue.
-
-[Needs verification: Confirm that the Dependabot update jobs complete successfully.]
+The GitHub Security and quality tab displayed a count of 20 in the recorded repository view. Their categories, severity distribution and individual remediation status were not established from that count. Review the open Dependabot and Code Scanning alerts before release or submission; do not treat a successful CI run as evidence that these alerts have been resolved.
 
 ## 12. Docker Compose vs. Kubernetes
 
 | Feature | Docker Compose | Kubernetes |
 |---|---|---|
-| Deployment configuration | Docker Compose YAML | Helm chart and Kubernetes manifests |
-| Deployment environment | Single Docker host | Kubernetes cluster |
+| Deployment configuration | Compose YAML | Helm templates and values |
+| Environment | Single Docker host | Kubernetes cluster |
 | Service discovery | Docker network DNS | Kubernetes Services and DNS |
+| Gateway access | Published localhost port | Local port-forward |
+| Networking | Internal Docker networks | Default-deny and explicit allow NetworkPolicies |
 | Scaling | Manual container scaling | Deployment replica management |
-| Networking | Internal Docker networks | Services and NetworkPolicies |
-| Secrets | File-mounted Docker Compose secrets | Kubernetes Secret volumes |
-| Health monitoring | Container health checks | Startup, readiness, and liveness probes |
-| Persistent storage | Named Docker volumes | PersistentVolumeClaims |
-| Resource management | Container resource configuration | CPU and memory requests and limits |
-| Application updates | Container recreation | Deployment rollouts |
-| Registry authentication | Docker login | `imagePullSecrets` |
-| Gateway access | Published localhost port | Local port-forwarding |
+| Secrets | File-mounted Compose secrets | Kubernetes Secret volumes |
+| Health | Container health checks | Startup, readiness and liveness probes |
+| Storage | Named Docker volumes | PersistentVolumeClaims |
+| Resource management | Container configuration | CPU and memory requests and limits |
+| Updates | Container recreation | Deployment rollouts |
+| Registry access | Docker login | `imagePullSecrets` |
 | Operational complexity | Lower | Higher |
 
-Docker Compose provides the simpler environment for local development and integration testing.
-
-Kubernetes adds declarative workload management, replica control, service discovery, and more granular network restrictions.
-
-The current single-node Kubernetes configuration does not provide node-level high availability, regardless of the number of application replicas.
+Compose provides a simpler development and integration-test environment. Kubernetes adds declarative orchestration and replica management. A single-node cluster with local storage does not provide node-level high availability.
 
 ## 13. Verification Results
 
-The following tables distinguish observed test results from configuration-only checks and pending execution.
+The results below distinguish recorded execution from configuration checks. The successful remote deployment was tested at commit `488158a`; this documentation update does not represent a new application build.
 
-### 13.1 Docker and Registry
+### 13.1 Local Docker, registry and security checks
 
-| Verification | Observed Result |
+| Verification | Recorded result |
 |---|---|
-| Docker Compose startup | Seven containers reached a healthy state |
-| Gateway application health | Overall status `ok` during the verified run |
-| API integration tests | 21 passed, 0 failed |
-| Published GHCR deployment packages | 7 |
-| Private package configuration | Verified during initial publication |
-| Authenticated Docker image pull | Successful |
-| Browser integration tests | Not executed |
-| Separate manual administrator login | Pending |
-
-### 13.2 Kubernetes
-
-| Verification | Observed Result |
-|---|---|
-| Local k3d cluster | Created successfully |
-| Helm lint | Passed |
-| Rendered Kubernetes resources | 26 |
-| Server-side resource validation | 26 resources accepted |
-| Kubernetes Secret creation | Successful |
-| Registry Secret authentication | Verified |
-| Private application image pulls | All five application images verified |
-| NetworkPolicy controller enforcement | Passed using temporary test pods |
-| PersistentVolumeClaim provisioning | 2/2 Bound |
-| PostgreSQL startup | Ready after local image import |
-| Redis startup | Incomplete at the last recorded check |
-| Full application readiness | Pending |
-| Two-replica application configuration | Verified through Helm rendering |
-| Actual scaled deployment | Pending |
-| Persistent data retention | Pending |
-| Gateway port-forward and application health | Pending |
-
-### 13.3 Security and CI/CD
-
-| Verification | Observed Result |
-|---|---|
-| Generated credential value checks | Passed before the recorded commits |
-| Gitleaks | Five commits scanned; no detected leaks |
-| Hadolint | Six Dockerfiles passed the configured threshold |
-| Trivy application image scan | Five images passed the previous fixable HIGH/CRITICAL scan |
-| Trivy dependency scan | Six lockfiles; no HIGH/CRITICAL findings using cached data |
-| PostgreSQL image scan | 29 HIGH and 1 CRITICAL fixable findings in the recorded scan |
+| Docker Compose | 7/7 containers healthy; gateway health `ok` during the verified runs |
+| API integration tests | 21 passed, 0 failed in the recorded local runs |
+| Private GHCR packages | Seven published under the original full SHA; configured private |
+| Authenticated Docker pull | Successful gateway pull; PostgreSQL pull also verified in Run #37 |
+| Gitleaks | Eight commits scanned, no detected leaks at checkpoint `2890451` |
+| Hadolint | Six Dockerfiles passed configured error threshold |
+| Trivy application images | Five passed the configured fixable HIGH/CRITICAL gate |
+| Trivy dependency scan | Six lockfiles; zero HIGH/CRITICAL findings with cached database |
 | Kubeconform | 26 valid, 0 invalid, 0 errors, 0 skipped |
-| Actionlint | Passed |
-| CodeQL execution | Pending |
-| CI image secret scanning | Pending |
-| GitHub Actions execution | Awaiting runner allocation at the last recorded check |
-| CI publication of newly built images | Pending |
-| Negative vulnerability-gate workflow | Pending |
-| Manual Kubernetes deployment workflow | Pending |
-| Dependabot | Configured and update jobs queued |
+| Helm and server-side validation | Passed; 26 accepted resources |
+| Actionlint | Passed on the reorganized workflow before the checksum-path correction; the corrected workflow subsequently executed successfully |
+| Local NetworkPolicy controller | Baseline allowed, default-deny blocked, explicit allow restored |
 
-These results apply to the recorded test executions. They should be updated when additional verification is completed.
+### 13.2 GitHub Actions evidence
+
+| Run | Commit / mode | Observed result |
+|---|---|---|
+| [#33](https://github.com/abdosaad203/Electro-Pi-project/actions/runs/52865654906) | `2890451`, push, attempt 2 | Success in 2m 7s; security checks, build, tests, image scans and GHCR publication passed |
+| [#36](https://github.com/abdosaad203/Electro-Pi-project/actions/runs/52869363580) | `488158a`, manual `deploy` | Success in 5m 18s; Jobs 01, 02 and 03 passed |
+| [#37](https://github.com/abdosaad203/Electro-Pi-project/actions/workflows/ci-cd.yml) | Manual `test-security-gate` | Expected failure; Job 04 detected 30 fixable vulnerabilities and returned exit code 1 |
+
+The Run #37 link points to the workflow list; select run number 37 for the detailed log. The successful run links provide access to the job logs for the recorded verification.
+
+### 13.3 Kubernetes runtime results from Run #36
+
+| Check | Observed result |
+|---|---|
+| Deployments | 7/7 available at the configured replica counts |
+| Application replicas | Two per stateless service |
+| PostgreSQL and Redis replicas | One each |
+| Pods | 12/12 Running and Ready |
+| Container restarts | 0 at the recorded check |
+| Services | Seven ClusterIP services; no external IPs |
+| PVCs | 2/2 Bound |
+| NetworkPolicies | Nine present |
+| Gateway port-forward | Successful after startup |
+| Aggregate API health | `ok`; all individual status checks passed |
+
+The first port-forward health request occurred before the local connection was ready. The second request succeeded and returned the following result:
+
+```json
+{
+  "status": "ok",
+  "services": {
+    "products": { "db": "up", "redis": "up", "status": "up" },
+    "users": { "db": "up", "redis": "up", "status": "up" },
+    "orders": { "db": "up", "redis": "up", "status": "up" },
+    "notifications": { "db": "up", "redis": "up", "consumer": "up", "status": "up" },
+    "gateway": { "status": "up", "redis": "up" }
+  }
+}
+```
+
+### 13.4 Negative gate evidence from Run #37
+
+```text
+usr/local/bin/gosu (gobinary)
+Total: 30 (HIGH: 29, CRITICAL: 1)
+FAIL: microshop/postgres-gate-test:local has fixable vulnerabilities
+Error: Process completed with exit code 1.
+```
+
+The negative test used a freshly downloaded Trivy vulnerability database. Its expected failure is evidence of the configured security gate, not a successful security scan of PostgreSQL.
 
 ## 14. Known Limitations
 
-### 14.1 PostgreSQL Vulnerabilities
-
-The recorded Trivy scan of the PostgreSQL image reported 29 HIGH and 1 CRITICAL fixable vulnerabilities associated with its `gosu` binary and Go standard library.
-
-The upstream PostgreSQL image was mirrored into the private registry without modification.
-
-The mandatory CI publication gate currently applies to the five application images built by the project. The existing PostgreSQL and Redis deployment packages are outside that publication gate.
-
-The PostgreSQL findings remain a documented security risk. A successful application image scan must not be interpreted as approval of every deployment image.
-
-A patched PostgreSQL image should be evaluated and rescanned before production use.
-
-[Needs verification: Confirm the current vulnerability status of the PostgreSQL image using an updated vulnerability database.]
-
-### 14.2 Local Kubernetes Startup
-
-The local Kubernetes cluster successfully pulled all five private application images.
-
-PostgreSQL and Redis image downloads were delayed during deployment. Their images were subsequently imported from the local Docker image store into k3d.
-
-The local Helm release was updated to use `IfNotPresent` as its image pull policy, allowing the imported images to be used.
-
-PostgreSQL eventually reached the ready state. The Redis pod remained in a terminating state at the last recorded check.
-
-The five application deployments were temporarily scaled down while database startup was investigated.
-
-Consequently, full Kubernetes application readiness, gateway health, persistence, and runtime scaling have not been verified.
-
-The local image imports demonstrate image availability within the cluster, not successful remote pulls of the two database images through Kubernetes registry authentication.
-
-### 14.3 GitHub Actions Execution
-
-A runner-allocation delay affected CI/CD testing beginning on December 30, 2026.
-
-The original workflow run remained queued. After correcting the Hadolint execution command, making the Kubeconform entrypoint explicit, and addressing an Actionlint warning, the updated workflow passed local Actionlint validation.
-
-The corrected workflow was committed and pushed successfully:
-
-```text
-8404335
-```
-
-The replacement workflow was also awaiting runner allocation at the last recorded check.
-
-GitHub incident reference:
-
-https://www.githubstatus.com/incidents/7tc25rmr251l
-
-The local validation results do not establish successful remote CI/CD execution.
-
-[Needs verification: Confirm the final status of the corrected GitHub Actions run, the negative security-gate test, and the manual deployment.]
-
-### 14.4 Historical Credentials and Secret Verification
-
-The original project contained demonstration credentials in its historical source.
-
-The identified demonstration values were removed from the current application configuration and replaced with generated credentials.
-
-Gitleaks reported no detected leaks in the recorded local history scan. However, pattern-based secret scanning does not establish that every historical value was removed or that every container image layer is free of credentials.
-
-A complete secret-verification result remains dependent on the final Git history audit and CI image secret-scanning step.
-
-### 14.5 Infrastructure and Application Limitations
-
-- PostgreSQL uses a shared application database user rather than separate, least-privileged database accounts.
-- The local Kubernetes environment uses single-node, node-dependent storage.
-- Database replication and automatic database failover are not implemented.
-- Application initialization requires a staged startup before increasing replica counts.
-- Kubernetes application-specific network isolation has not been fully tested.
-- Browser integration tests were not executed.
-- The manual Kubernetes deployment workflow creates a temporary cluster rather than maintaining a persistent deployment environment.
+- **PostgreSQL:** Run #37 confirmed 29 HIGH and 1 CRITICAL fixable vulnerabilities in the mirrored PostgreSQL image's `gosu` binary/Go standard library, including `CVE-2025-68121`. This image remains in the development configuration. The mandatory publication gate applies to the five newly built application images, not the two previously mirrored data-store packages. A patched PostgreSQL image must be evaluated and rescanned before production use.
+- **Local Kubernetes environment:** The local VM pulled the five private application images, provisioned both PVCs and eventually started PostgreSQL after importing data-store images with a local `IfNotPresent` override. Redis was still terminating at the last recorded local check. This does not invalidate the successful deployment on the separate GitHub-hosted cluster, but recovery of the local VM was not verified.
+- **Persistence and availability:** Runtime scaling and PVC binding were demonstrated. Data retention across Kubernetes pod recreation, node failure and database failover were not independently tested. The data stores use single replicas and local-path storage. The deployment job removes its temporary cluster at completion.
+- **Security alerts and credentials:** GitHub alerts require individual review. Pattern-based scanners and the recorded image scans do not establish that every historic credential literal or image layer is free of secrets. The original demonstration values remain a historical concern. Production credential rotation and database-user separation are not implemented.
+- **Gateway and network verification:** The workflow checks the complete health response, including the gateway's Redis status, rather than relying only on the aggregate status. The local NetworkPolicy enforcement test passed; exhaustive negative connectivity checks between all application workloads were not recorded.
+- **Application verification:** Browser tests and a separate manual administrator login demonstration were not recorded. The original API integration suite was executed successfully.
+- **CI/CD environment:** An earlier runner-allocation delay and a package-write permission failure were encountered; the later normal CI and manual deployment runs succeeded. The CI deployment is temporary, not production. Earlier runner incident reference: <https://www.githubstatus.com/incidents/7tc25rmr251l>.
 
 ## 15. Repository and Submission
 
-### Source Repository
+- Public source repository: <https://github.com/abdosaad203/Electro-Pi-project>
+- Verified application/deployment revision: [488158a](https://github.com/abdosaad203/Electro-Pi-project/commit/488158a)
+- Successful CI: <https://github.com/abdosaad203/Electro-Pi-project/actions/runs/52865654906>
+- Successful CI/CD and Kubernetes deployment: <https://github.com/abdosaad203/Electro-Pi-project/actions/runs/52869363580>
+- Negative vulnerability-gate test: Run #37 under <https://github.com/abdosaad203/Electro-Pi-project/actions/workflows/ci-cd.yml>
+- Private package list (authorization required): <https://github.com/abdosaad203?tab=packages>
+- Security alerts: <https://github.com/abdosaad203/Electro-Pi-project/security>
 
-https://github.com/abdosaad203/Electro-Pi-project
-
-### GitHub Actions
-
-https://github.com/abdosaad203/Electro-Pi-project/actions
-
-### Documentation
-
-```text
-docs/DOCUMENTATION.md
-```
-
-### Verification Evidence
-
-The submission evidence should include the following recorded results:
-
-| Evidence | Status |
-|---|---|
-| Docker Compose containers and application health | Verified locally |
-| API integration tests | Verified locally |
-| Private GHCR packages and SHA tags | Verified during initial publication |
-| Gitleaks scan | Verified locally |
-| Hadolint scan | Verified locally |
-| Trivy application image and dependency reports | Verified locally |
-| PostgreSQL vulnerability report | Recorded |
-| Helm and Kubeconform validation | Verified locally |
-| Kubernetes NetworkPolicy enforcement test | Verified locally |
-| Kubernetes persistent volume provisioning | Verified locally |
-| Complete Kubernetes application deployment | Pending |
-| Successful GitHub Actions workflow | Pending |
-| Failed vulnerability-gate workflow | Pending |
-| Successful manual Kubernetes deployment | Pending |
-| Dependabot update execution | Pending |
-
-[Needs verification: Confirm the final repository revision and update pending verification results before submission. The saved 710-line local documentation file was not available for direct comparison; this revision is based on the complete documentation draft supplied in the conversation.]
+The workflow logs and recorded results in Section 13 provide execution evidence. Review the private package tags, open security alerts and final repository contents before submission. Do not include generated credentials, PATs, kubeconfig contents or registry authentication files.
